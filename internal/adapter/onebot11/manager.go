@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -21,18 +20,175 @@ type ConfigurationRepository interface {
 }
 
 type Manager struct {
-	store    ConfigurationRepository
-	ctx      context.Context
-	cancel   context.CancelFunc
-	onEvent  func(string, Event)
-	mu       sync.RWMutex
-	items    map[string]runtimeAdapter
-	failures map[string]Status
+	processor   func(string, Event) error
+	inbox       SocialInbox
+	wake        chan struct{}
+	queueErrors map[string]string
+	events      chan queuedEvent
+	dropped     map[string]uint64
+	store       ConfigurationRepository
+	ctx         context.Context
+	cancel      context.CancelFunc
+	onEvent     func(string, Event)
+	opMu        sync.Mutex
+	mu          sync.RWMutex
+	items       map[string]runtimeAdapter
+	failures    map[string]Status
+}
+
+// SetProcessor installs an error-aware consumer before any adapters start.
+func (m *Manager) SetProcessor(process func(string, Event) error) { m.processor = process }
+
+type SocialInbox interface {
+	EnqueueSocial(context.Context, string, Event) error
+	PendingSocial(context.Context, ...string) ([]model.InboxEvent, error)
+	FinishSocial(context.Context, string) error
+}
+
+type queuedEvent struct {
+	id    string
+	event Event
 }
 
 func NewManager(parent context.Context, db ConfigurationRepository, onEvent func(string, Event)) *Manager {
 	ctx, cancel := context.WithCancel(parent)
-	return &Manager{store: db, ctx: ctx, cancel: cancel, onEvent: onEvent, items: make(map[string]runtimeAdapter), failures: make(map[string]Status)}
+	m := &Manager{store: db, ctx: ctx, cancel: cancel, onEvent: onEvent, items: make(map[string]runtimeAdapter), failures: make(map[string]Status), events: make(chan queuedEvent, 256), dropped: map[string]uint64{}}
+	m.inbox, _ = db.(SocialInbox)
+	m.wake = make(chan struct{}, 1)
+	m.queueErrors = map[string]string{}
+	if m.inbox != nil {
+		return m
+	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case item := <-m.events:
+				if m.onEvent != nil {
+					m.onEvent(item.id, item.event)
+				}
+			}
+		}
+	}()
+	return m
+}
+
+// Never execute business callbacks on the WebSocket reader: a callback may
+// send a reply and wait for the very same reader to receive its API response.
+func (m *Manager) emit(id string, event Event) {
+	_ = m.enqueue(id, event)
+}
+
+func (m *Manager) enqueue(id string, event Event) error {
+	if event.Type != "message" && !(event.Type == "notice" && event.Platform == "qqbot" && event.MessageType == "group") {
+		return nil
+	}
+	if m.onEvent == nil || m.ctx.Err() != nil {
+		return m.ctx.Err()
+	}
+	if m.inbox != nil {
+		ctx, cancel := context.WithTimeout(m.ctx, 3*time.Second)
+		defer cancel()
+		err := m.inbox.EnqueueSocial(ctx, id, event)
+		m.mu.Lock()
+		if err != nil {
+			m.queueErrors[id] = "事件持久化失败，检查数据库与磁盘；平台可能需要重新投递"
+		} else {
+			delete(m.queueErrors, id)
+		}
+		m.mu.Unlock()
+		if err == nil {
+			select {
+			case m.wake <- struct{}{}:
+			default:
+			}
+		}
+		return err
+	}
+	select {
+	case m.events <- queuedEvent{id, event}:
+	default:
+		m.mu.Lock()
+		m.dropped[id]++
+		m.mu.Unlock()
+		return &APIError{Code: "adapter_queue_full", Message: "事件队列已满", Retryable: true}
+	}
+	return nil
+}
+
+func (m *Manager) consumeInbox(id string, source runtimeAdapter) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for m.ctx.Err() == nil {
+		if m.get(id) != source {
+			return
+		}
+		if source.Status().State != StateConnected {
+			select {
+			case <-m.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			continue
+		}
+		items, err := m.inbox.PendingSocial(m.ctx, id)
+		if err != nil {
+			m.mu.Lock()
+			m.queueErrors[id] = "读取事件收件箱失败，等待数据库恢复后重试"
+			m.mu.Unlock()
+		}
+		if err == nil {
+			for _, item := range items {
+				if m.get(id) != source {
+					return
+				}
+				if m.ctx.Err() != nil {
+					return
+				}
+				if time.Since(item.CreatedAt) > 15*time.Minute {
+					_ = m.inbox.FinishSocial(m.ctx, item.Key)
+					continue
+				}
+				// Do not replay an old message into a stopped/deleted adapter.
+				r := m.get(item.AdapterID)
+				if r == nil {
+					continue
+				}
+				if r.Status().State != StateConnected {
+					continue
+				}
+				ok := func() (ok bool) {
+					defer func() {
+						if recover() != nil {
+							ok = false
+						}
+					}()
+					if m.processor != nil {
+						return m.processor(item.AdapterID, item.Event) == nil
+					}
+					m.onEvent(item.AdapterID, item.Event)
+					return true
+				}()
+				if ok {
+					err = m.inbox.FinishSocial(m.ctx, item.Key)
+				}
+				m.mu.Lock()
+				if !ok || err != nil {
+					m.queueErrors[id] = "事件消费或确认失败，将重新处理；命令执行使用持久化去重"
+				} else {
+					delete(m.queueErrors, id)
+				}
+				m.mu.Unlock()
+			}
+		}
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-m.wake:
+		case <-ticker.C:
+		}
+	}
 }
 
 type runtimeAdapter interface {
@@ -88,6 +244,19 @@ func (m *Manager) Test(ctx context.Context, id string) (map[string]any, error) {
 }
 
 func (m *Manager) Start(ctx context.Context, id string) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	return m.start(ctx, id)
+}
+func (m *Manager) start(ctx context.Context, id string) (result error) {
+	defer func() {
+		if result != nil {
+			m.mu.Lock()
+			m.failures[id] = Status{State: StateFailed, LastError: safeMessage(result), LastErrorCode: errorCode(result)}
+			m.mu.Unlock()
+		}
+	}()
+
 	item, adapterType, raw, err := m.loadRawRecord(ctx, id)
 	if err != nil {
 		m.mu.Lock()
@@ -96,7 +265,7 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 		return err
 	}
 	if !item.Enabled {
-		return fmt.Errorf("adapter is disabled")
+		return &APIError{Code: "adapter_config_invalid", Message: "该适配器已停用，请先启用启动配置"}
 	}
 	var runtime runtimeAdapter
 	if adapterType == "QQBot" {
@@ -104,11 +273,9 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 		if parseErr != nil {
 			return parseErr
 		}
-		runtime = qqbot.NewQQRuntime(id, config, func(event Event) {
-			if m.onEvent != nil {
-				m.onEvent(id, event)
-			}
-		})
+		qr := qqbot.NewQQRuntime(id, config, nil)
+		qr.SetReceiver(func(event Event) error { event.AdapterID = id; event.Platform = "qqbot"; return m.enqueue(id, event) })
+		runtime = qr
 	} else {
 		config, parseErr := ParseConfig(raw)
 		if parseErr != nil {
@@ -116,7 +283,9 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 		}
 		runtime = NewRuntime(id, config, func(event Event) {
 			if m.onEvent != nil {
-				m.onEvent(id, event)
+				event.AdapterID = id
+				event.Platform = "qq"
+				m.emit(id, event)
 			}
 		})
 	}
@@ -131,10 +300,19 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 	m.items[id] = runtime
 	delete(m.failures, id)
 	m.mu.Unlock()
-	return runtime.Start(m.ctx)
+	err = runtime.Start(m.ctx)
+	if err == nil && m.inbox != nil {
+		go m.consumeInbox(id, runtime)
+	}
+	return err
 }
 
 func (m *Manager) Stop(ctx context.Context, id string) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	return m.stop(ctx, id)
+}
+func (m *Manager) stop(ctx context.Context, id string) error {
 	runtime := m.get(id)
 	if runtime == nil {
 		m.mu.Lock()
@@ -142,26 +320,42 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return nil
 	}
-	return runtime.Stop(ctx)
+	if err := runtime.Stop(ctx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	delete(m.items, id)
+	delete(m.failures, id)
+	m.mu.Unlock()
+	return nil
 }
 
 func (m *Manager) Restart(ctx context.Context, id string) error {
-	_ = m.Stop(ctx, id)
-	return m.Start(ctx, id)
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if err := m.stop(ctx, id); err != nil {
+		return err
+	}
+	return m.start(ctx, id)
 }
 
 func (m *Manager) Status(id string) (Status, error) {
 	if _, err := m.getRecord(context.Background(), id); err != nil {
 		return Status{}, err
 	}
-	if runtime := m.get(id); runtime != nil {
-		return runtime.Status(), nil
-	}
 	m.mu.RLock()
-	failed, hasFailure := m.failures[id]
+	failure, failed := m.failures[id]
 	m.mu.RUnlock()
-	if hasFailure {
-		return failed, nil
+	if failed {
+		return failure, nil
+	}
+	if runtime := m.get(id); runtime != nil {
+		status := runtime.Status()
+		m.mu.RLock()
+		status.DroppedEvents = m.dropped[id]
+		status.QueueError = m.queueErrors[id]
+		m.mu.RUnlock()
+		return status, nil
 	}
 	return Status{State: StateStopped}, nil
 }
@@ -172,7 +366,7 @@ func (m *Manager) Capabilities(ctx context.Context, id string) ([]string, error)
 		return nil, err
 	}
 	if adapterType == "QQBot" {
-		return []string{"group_message_receive", "private_message_receive", "group_message_send", "private_message_send", "group_list", "heartbeat"}, nil
+		return []string{"group_message_receive", "private_message_receive", "group_message_send", "private_message_send", "channel_message_receive", "channel_message_send", "guild_channel_list", "gateway", "webhook", "heartbeat", "durable_inbox"}, nil
 	}
 	return append([]string(nil), Capabilities...), nil
 }
@@ -183,6 +377,19 @@ func (m *Manager) Send(ctx context.Context, id, messageType, peerID, message str
 		return "", &APIError{Code: "adapter_offline", Message: "OneBot 适配器尚未启动", Retryable: true}
 	}
 	return runtime.Send(ctx, messageType, peerID, message)
+}
+
+func (m *Manager) SendReply(ctx context.Context, id, kind, peer, message, reference string) (string, error) {
+	runtime := m.get(id)
+	if runtime == nil {
+		return "", &APIError{Code: "adapter_offline", Message: "适配器尚未启动", Retryable: true}
+	}
+	if reply, ok := runtime.(interface {
+		SendReply(context.Context, string, string, string, string) (string, error)
+	}); ok {
+		return reply.SendReply(ctx, kind, peer, message, reference)
+	}
+	return runtime.Send(ctx, kind, peer, message)
 }
 
 func (m *Manager) Groups(ctx context.Context, id string) ([]map[string]any, error) {

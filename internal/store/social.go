@@ -1,0 +1,68 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"easybot/internal/model"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+func (s *Store) SocialGroups(ctx context.Context, adapterID string) ([]model.SocialGroup, error) {
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT adapter_id,peer_type,peer_id,name,enabled,commands_enabled,updated_at,allowed_commands FROM social_groups WHERE adapter_id=? ORDER BY peer_type,peer_id`), adapterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []model.SocialGroup{}
+	for rows.Next() {
+		var g model.SocialGroup
+		var allowed sql.NullString
+		if err := rows.Scan(&g.AdapterID, &g.PeerType, &g.PeerID, &g.Name, &g.Enabled, &g.CommandsEnabled, &g.UpdatedAt, &allowed); err != nil {
+			return nil, err
+		}
+		if allowed.Valid {
+			if err := json.Unmarshal([]byte(allowed.String), &g.AllowedCommands); err != nil {
+				return nil, err
+			}
+		}
+		items = append(items, g)
+	}
+	return items, rows.Err()
+}
+
+func (s *Store) SocialGroup(ctx context.Context, adapterID, peerType, peerID string) (model.SocialGroup, error) {
+	var g model.SocialGroup
+	var allowed sql.NullString
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT adapter_id,peer_type,peer_id,name,enabled,commands_enabled,updated_at,allowed_commands FROM social_groups WHERE adapter_id=? AND peer_type=? AND peer_id=?`), adapterID, peerType, peerID).Scan(&g.AdapterID, &g.PeerType, &g.PeerID, &g.Name, &g.Enabled, &g.CommandsEnabled, &g.UpdatedAt, &allowed)
+	if err == nil && allowed.Valid {
+		err = json.Unmarshal([]byte(allowed.String), &g.AllowedCommands)
+	}
+	return g, err
+}
+
+// ObserveSocialGroup never overwrites an administrator's saved preferences.
+func (s *Store) ObserveSocialGroup(ctx context.Context, g model.SocialGroup) error {
+	if len(g.AdapterID) > 36 || len(g.PeerID) > 128 || g.PeerID == "" || len(g.Name) > 255 || (g.PeerType != "group" && g.PeerType != "channel") {
+		return fmt.Errorf("invalid observed conversation")
+	}
+	query := `INSERT INTO social_groups(adapter_id,peer_type,peer_id,name,enabled,commands_enabled,updated_at) SELECT ?,?,?,?,FALSE,FALSE,? FROM records WHERE id=? AND kind='adapters' ON CONFLICT(adapter_id,peer_type,peer_id) DO NOTHING`
+	if s.dialect == "mysql" {
+		query = `INSERT IGNORE INTO social_groups(adapter_id,peer_type,peer_id,name,enabled,commands_enabled,updated_at) SELECT ?,?,?,?,FALSE,FALSE,? FROM records WHERE id=? AND kind='adapters'`
+	}
+	_, err := s.db.ExecContext(ctx, s.query(query), g.AdapterID, g.PeerType, g.PeerID, g.Name, time.Now().UTC(), g.AdapterID)
+	return err
+}
+
+func (s *Store) SaveSocialGroup(ctx context.Context, g model.SocialGroup) (model.SocialGroup, error) {
+	if err := s.ObserveSocialGroup(ctx, g); err != nil {
+		return g, err
+	}
+	allowedJSON, _ := json.Marshal(g.AllowedCommands)
+	_, err := s.db.ExecContext(ctx, s.query(`UPDATE social_groups SET name=?,enabled=?,commands_enabled=?,updated_at=?,allowed_commands=? WHERE adapter_id=? AND peer_type=? AND peer_id=?`), g.Name, g.Enabled, g.CommandsEnabled, time.Now().UTC(), string(allowedJSON), g.AdapterID, g.PeerType, g.PeerID)
+	if err != nil {
+		return g, err
+	}
+	return s.SocialGroup(ctx, g.AdapterID, g.PeerType, g.PeerID)
+}

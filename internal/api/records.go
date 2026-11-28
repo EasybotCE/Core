@@ -24,6 +24,10 @@ func (s *server) createRecord(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &item) {
 		return
 	}
+	if item.Kind == "adapters" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "请使用适配器专用接口创建配置"})
+		return
+	}
 	item, err := s.recordService.Create(r.Context(), item)
 	if err != nil {
 		writeStoreError(w, err)
@@ -37,6 +41,10 @@ func (s *server) updateRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item.ID, item.Kind = r.PathValue("id"), r.PathValue("kind")
+	if item.Kind == "adapters" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "请使用适配器专用接口更新配置或自启动设置"})
+		return
+	}
 	item, err := s.recordService.Update(r.Context(), item)
 	if err != nil {
 		writeStoreError(w, err)
@@ -45,6 +53,10 @@ func (s *server) updateRecord(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 func (s *server) deleteRecord(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("kind") == "adapters" {
+		s.deleteAdapter(w, r)
+		return
+	}
 	if err := s.recordService.Delete(r.Context(), r.PathValue("kind"), r.PathValue("id")); err != nil {
 		writeStoreError(w, err)
 		return

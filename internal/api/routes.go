@@ -26,6 +26,8 @@ func (s *server) registerAuthRoutes(mux *http.ServeMux) {
 }
 
 func (s *server) registerRecordRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/commands/{id}/simulate", s.simulateCommand)
+	mux.HandleFunc("GET /api/v1/commands/audit", s.commandAudit)
 	mux.HandleFunc("GET /api/v1/records", s.listRecords)
 	mux.HandleFunc("POST /api/v1/records", s.createRecord)
 	mux.HandleFunc("PUT /api/v1/records/{kind}/{id}", s.updateRecord)
@@ -33,6 +35,14 @@ func (s *server) registerRecordRoutes(mux *http.ServeMux) {
 }
 
 func (s *server) registerAdapterRoutes(mux *http.ServeMux) {
+	// QQ authenticates this public endpoint with Ed25519, not admin cookies.
+	if s.adapterManager != nil {
+		mux.HandleFunc("POST /callbacks/qq/{id}", s.adapterManager.Webhook)
+	}
+	mux.HandleFunc("GET /api/v1/social/groups", s.socialGroups)
+	mux.HandleFunc("PUT /api/v1/social/groups/{id}/{peerType}/{peerId}", s.saveSocialGroup)
+	mux.HandleFunc("PUT /api/v1/adapter/{id}/enabled", s.adapterEnabled)
+	mux.HandleFunc("DELETE /api/v1/adapter/{id}", s.deleteAdapter)
 	mux.HandleFunc("GET /api/v1/adapter/types", s.adapterTypes)
 	mux.HandleFunc("GET /api/v1/adapter/list", s.adapters)
 	mux.HandleFunc("POST /api/v1/adapter/create", s.createAdapter)

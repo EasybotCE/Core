@@ -9,8 +9,9 @@ export function createApiClient(onUnauthorized: () => void) {
     })
 
     if (!response.ok) {
-      if (response.status === 401 && !path.startsWith(`${API_BASE}/auth/`)) onUnauthorized()
       const body = await response.json().catch(() => ({}))
+	  // Platform authentication failures are not an expired management session.
+	  if (response.status === 401 && !body.code?.startsWith('adapter_') && !path.startsWith(`${API_BASE}/auth/`)) onUnauthorized()
       throw new Error(body.message ?? `请求失败 (${response.status})`)
     }
 

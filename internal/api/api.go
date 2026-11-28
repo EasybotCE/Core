@@ -16,6 +16,7 @@ import (
 )
 
 type server struct {
+	socialService  *application.SocialGroups
 	adapterService *application.Adapters
 	recordService  *application.Records
 	serverService  *application.Servers
@@ -62,6 +63,7 @@ func NewForListenerWithRuntimes(db *store.Store, logger *slog.Logger, logs *runt
 		bridgeRuntime = bridges
 	}
 	s.adapterService = application.NewAdapters(db, adapterRuntime, logger)
+	s.socialService = application.NewSocialGroups(db, db, s.adapterService)
 	s.recordService = application.NewRecords(db)
 	s.serverService = application.NewServers(db, bridgeRuntime, logs.New("bridge"))
 	s.auth = application.NewAuth(db, password, userID)

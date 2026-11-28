@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	"easybot/internal/adapter/onebot11"
 	"easybot/internal/bridge"
@@ -44,13 +45,16 @@ type Router interface {
 
 // Service connects runtime callbacks to existing application use cases.
 type Service struct {
-	ctx           context.Context
-	records       AdapterRecords
-	bindings      BindingConfirmer
-	sender        MessageSender
-	router        Router
-	adapterLogger *slog.Logger
-	bridgeLogger  *slog.Logger
+	socialProcessor func(onebot11.Event) error
+	socialPipeline  *SocialPipeline
+	socialConsumer  func(onebot11.Event)
+	ctx             context.Context
+	records         AdapterRecords
+	bindings        BindingConfirmer
+	sender          MessageSender
+	router          Router
+	adapterLogger   *slog.Logger
+	bridgeLogger    *slog.Logger
 }
 
 // New creates a handler without starting any event producer.
@@ -66,12 +70,36 @@ func (h *Service) Connect(sender MessageSender, router Router) {
 }
 
 func (h *Service) OnSocialEvent(id string, event onebot11.Event) {
+	_ = h.ProcessSocialEvent(id, event)
+}
+func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
+	if h.socialPipeline != nil {
+		admitted, err := h.socialPipeline.Admit(h.ctx, id, event)
+		if err != nil {
+			h.adapterLogger.Warn("社交事件准入失败", "adapter", id)
+			return err
+		}
+		if !admitted {
+			return nil
+		}
+	}
+	if h.socialProcessor != nil {
+		if err := h.socialProcessor(event); err != nil {
+			if h.socialPipeline != nil {
+				h.socialPipeline.Forget(id, event)
+			}
+			return err
+		}
+	}
+	if h.socialConsumer != nil {
+		h.socialConsumer(event)
+	}
 	h.adapterLogger.Info("适配器事件", "event", event.Type, "adapter", id)
 	if event.Type != "message" || event.MessageType != "group" {
-		return
+		return nil
 	}
 	if event.SelfID != "" && event.SenderID == event.SelfID {
-		return
+		return nil
 	}
 	fields := strings.Fields(event.Content)
 	if len(fields) == 2 && (fields[0] == "绑定" || strings.EqualFold(fields[0], "bind")) {
@@ -89,12 +117,17 @@ func (h *Service) OnSocialEvent(id string, event onebot11.Event) {
 		if bindErr == nil {
 			message = "绑定成功。"
 		}
-		_, _ = h.sender.Send(context.Background(), id, "group", event.PeerID, message)
-		return
+		ctx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
+		defer cancel()
+		if h.sender != nil {
+			_, _ = h.sender.Send(ctx, id, "group", event.PeerID, message)
+		}
+		return nil
 	}
 	if h.router != nil {
 		h.router.OnSocialEvent(event.ID, id, event.PeerID, event.SenderName, event.Content)
 	}
+	return nil
 }
 
 func (h *Service) BridgeCallbacks() bridge.Callbacks {

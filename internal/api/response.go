@@ -81,5 +81,9 @@ func writeAdapterError(w http.ResponseWriter, err error) {
 	if errors.As(err, &apiErr) {
 		code = apiErr.Code
 	}
-	writeJSON(w, status, map[string]any{"message": err.Error(), "code": code})
+	retryable := false
+	if apiErr != nil {
+		retryable = apiErr.Retryable
+	}
+	writeJSON(w, status, map[string]any{"message": err.Error(), "code": code, "retryable": retryable})
 }

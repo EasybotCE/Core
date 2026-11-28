@@ -123,11 +123,12 @@ func (s *server) adapterSend(w http.ResponseWriter, r *http.Request) {
 		MessageType string `json:"messageType"`
 		PeerID      string `json:"peerId"`
 		Message     string `json:"message"`
+		MessageID   string `json:"messageId"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	messageID, err := s.adapterService.Send(r.Context(), r.PathValue("id"), body.MessageType, body.PeerID, body.Message)
+	messageID, err := s.adapterService.SendReply(r.Context(), r.PathValue("id"), body.MessageType, body.PeerID, body.Message, body.MessageID)
 	if err != nil {
 		writeAdapterError(w, err)
 		return

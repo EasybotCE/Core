@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,11 +40,12 @@ const (
 	qqAPIBase        = "https://api.sgroup.qq.com"
 	qqTokenURL       = "https://bots.qq.com/app/getAppAccessToken"
 	qqGatewayPath    = "/gateway"
-	qqDefaultIntents = (1 << 0) | (1 << 9) | (1 << 25) | (1 << 30)
+	qqDefaultIntents = (1 << 0) | (1 << 25) | (1 << 30)
 )
 
 // QQConfig is the official QQ Bot credential and Gateway configuration.
 type QQConfig struct {
+	Mode       string `json:"Mode"`
 	AppID      string `json:"AppID"`
 	AppSecret  string `json:"AppSecret"`
 	Intents    int    `json:"Intents"`
@@ -81,11 +84,29 @@ func ParseQQConfig(raw json.RawMessage) (QQConfig, error) {
 			c.AppSecret = aliases.AppSecret
 		}
 	}
+	if c.Mode == "" {
+		c.Mode = "gateway"
+	}
+	if c.Mode != "gateway" && c.Mode != "webhook" {
+		return QQConfig{}, &APIError{Code: "adapter_config_invalid", Message: "QQ 接入模式必须为 gateway 或 webhook"}
+	}
 	if c.Heartbeat < 1000 || c.Heartbeat > 300000 {
 		c.Heartbeat = 30000
 	}
 	if strings.TrimSpace(c.AppID) == "" || strings.TrimSpace(c.AppSecret) == "" {
 		return QQConfig{}, &APIError{Code: "adapter_config_invalid", Message: "QQ Bot 必须配置 AppID 和 AppSecret"}
+	}
+	for _, value := range []string{c.APIBase, c.TokenURL} {
+		u, err := url.ParseRequestURI(value)
+		if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1"))) {
+			return QQConfig{}, &APIError{Code: "adapter_config_invalid", Message: "API/Token 地址必须为 HTTPS（本地模拟器允许 HTTP）"}
+		}
+	}
+	if c.GatewayURL != "" {
+		u, err := url.ParseRequestURI(c.GatewayURL)
+		if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "ws" && u.Scheme != "wss") {
+			return QQConfig{}, &APIError{Code: "adapter_config_invalid", Message: "Gateway 地址必须为 ws:// 或 wss://"}
+		}
 	}
 	return c, nil
 }
@@ -100,7 +121,10 @@ type qqGateway struct {
 	URL string `json:"url"`
 }
 
+var leadingBotMention = regexp.MustCompile(`^(?:<@!?[0-9]+>\s*)+`)
+
 type QQRuntime struct {
+	receive     func(Event) error
 	id          string
 	config      QQConfig
 	onEvent     func(Event)
@@ -123,6 +147,8 @@ func NewQQRuntime(id string, config QQConfig, onEvent func(Event)) *QQRuntime {
 
 func (r *QQRuntime) Status() Status { r.mu.RLock(); defer r.mu.RUnlock(); return r.status }
 
+func (r *QQRuntime) SetReceiver(receiver func(Event) error) { r.receive = receiver }
+
 func (r *QQRuntime) Start(parent context.Context) error {
 	r.mu.Lock()
 	if r.cancel != nil {
@@ -132,7 +158,7 @@ func (r *QQRuntime) Start(parent context.Context) error {
 	ctx, cancel := context.WithCancel(parent)
 	r.cancel = cancel
 	r.done = make(chan struct{})
-	r.status = Status{State: StateStarting, ConnectionID: newEcho()}
+	r.status = Status{State: StateStarting, ConnectionID: newEcho(), Transport: r.config.Mode}
 	r.mu.Unlock()
 	go r.run(ctx)
 	return nil
@@ -162,14 +188,57 @@ func (r *QQRuntime) run(ctx context.Context) {
 		r.mu.Lock()
 		r.cancel = nil
 		r.conn = nil
-		r.status.State = StateStopped
+		if r.status.State != StateFailed {
+			r.status.State = StateStopped
+		}
 		r.mu.Unlock()
 		close(r.done)
 	}()
+	if r.config.Mode == "webhook" {
+		backoff := time.Second
+		for {
+			if _, err := r.accessToken(ctx); err == nil {
+				break
+			} else {
+				r.fail(err)
+				var apiErr *APIError
+				if errors.As(err, &apiErr) && !apiErr.Retryable {
+					r.mu.Lock()
+					r.status.State = StateFailed
+					r.mu.Unlock()
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(backoff):
+				}
+				backoff *= 2
+				if backoff > 30*time.Second {
+					backoff = 30 * time.Second
+				}
+			}
+		}
+		r.mu.Lock()
+		r.status.State = StateConnected
+		r.status.ConnectionID = "webhook-ready"
+		r.status.LastError = ""
+		r.status.LastErrorCode = ""
+		r.mu.Unlock()
+		<-ctx.Done()
+		return
+	}
 	backoff := time.Second
 	for ctx.Err() == nil {
 		if err := r.connect(ctx); err != nil {
 			r.fail(err)
+			var apiErr *APIError
+			if errors.As(err, &apiErr) && !apiErr.Retryable {
+				r.mu.Lock()
+				r.status.State = StateFailed
+				r.mu.Unlock()
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -177,6 +246,9 @@ func (r *QQRuntime) run(ctx context.Context) {
 			}
 			if backoff < 30*time.Second {
 				backoff *= 2
+				if backoff > 30*time.Second {
+					backoff = 30 * time.Second
+				}
 			}
 			continue
 		}
@@ -193,6 +265,9 @@ func (r *QQRuntime) run(ctx context.Context) {
 		}
 		if backoff < 30*time.Second {
 			backoff *= 2
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
+			}
 		}
 	}
 }
@@ -218,6 +293,8 @@ func (r *QQRuntime) connect(ctx context.Context) error {
 	r.conn = conn
 	r.status.State = StateStarting
 	r.mu.Unlock()
+	conn.SetReadLimit(1 << 20)
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		conn.Close()
@@ -234,14 +311,22 @@ func (r *QQRuntime) connect(ctx context.Context) error {
 		return &APIError{Code: "adapter_protocol_error", Message: "QQ Gateway Hello 无效", Retryable: true}
 	}
 	interval := hello.D.HeartbeatInterval
-	if interval < 1000 {
+	if interval < 1000 || interval > 300000 {
 		interval = r.config.Heartbeat
 	}
 	r.mu.Lock()
 	r.heartbeat = interval
 	r.mu.Unlock()
 	r.writeMu.Lock()
-	err = conn.WriteJSON(map[string]any{"op": 2, "d": map[string]any{"token": "QQBot " + token, "intents": r.config.Intents, "shard": []int{0, 1}, "properties": map[string]string{"$os": "EasybotCE", "$browser": "EasybotCE", "$device": "EasybotCE"}}})
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	r.mu.RLock()
+	session, seq := r.status.ConnectionID, r.seq
+	r.mu.RUnlock()
+	if seq > 0 && session != "" {
+		err = conn.WriteJSON(map[string]any{"op": 6, "d": map[string]any{"token": "QQBot " + token, "session_id": session, "seq": seq}})
+	} else {
+		err = conn.WriteJSON(map[string]any{"op": 2, "d": map[string]any{"token": "QQBot " + token, "intents": r.config.Intents, "shard": []int{0, 1}, "properties": map[string]string{"$os": "EasybotCE", "$browser": "EasybotCE", "$device": "EasybotCE"}}})
+	}
 	r.writeMu.Unlock()
 	if err != nil {
 		conn.Close()
@@ -258,6 +343,7 @@ func (r *QQRuntime) readGateway(ctx context.Context) error {
 	r.mu.RLock()
 	conn := r.conn
 	r.mu.RUnlock()
+	defer conn.Close()
 	r.mu.RLock()
 	interval := r.heartbeat
 	r.mu.RUnlock()
@@ -269,6 +355,7 @@ func (r *QQRuntime) readGateway(ctx context.Context) error {
 	result := make(chan error, 1)
 	go func() {
 		for {
+			_ = conn.SetReadDeadline(time.Now().Add(time.Duration(interval*2+5000) * time.Millisecond))
 			_, raw, err := conn.ReadMessage()
 			if err != nil {
 				result <- err
@@ -283,20 +370,27 @@ func (r *QQRuntime) readGateway(ctx context.Context) error {
 			if json.Unmarshal(raw, &p) != nil {
 				continue
 			}
-			if p.S > 0 {
-				r.mu.Lock()
-				r.seq = p.S
-				r.mu.Unlock()
-			}
 			switch p.Op {
 			case 0:
-				r.dispatch(p.T, p.D)
+				if err := r.dispatch(p.T, p.D); err != nil {
+					result <- err
+					return
+				}
 			case 7:
 				result <- fmt.Errorf("QQ Gateway 要求重连")
 				return
 			case 9:
+				r.mu.Lock()
+				r.seq = 0
+				r.status.ConnectionID = ""
+				r.mu.Unlock()
 				result <- fmt.Errorf("QQ Gateway 会话无效")
 				return
+			}
+			if p.S > 0 {
+				r.mu.Lock()
+				r.seq = p.S
+				r.mu.Unlock()
 			}
 		}
 	}()
@@ -307,8 +401,12 @@ func (r *QQRuntime) readGateway(ctx context.Context) error {
 		case <-result:
 			return &APIError{Code: "adapter_network_error", Message: "QQ Gateway 连接已断开", Retryable: true}
 		case <-ticker.C:
+			r.mu.RLock()
+			seq := r.seq
+			r.mu.RUnlock()
 			r.writeMu.Lock()
-			err := conn.WriteJSON(map[string]any{"op": 1, "d": r.seq})
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			err := conn.WriteJSON(map[string]any{"op": 1, "d": seq})
 			r.writeMu.Unlock()
 			if err != nil {
 				return &APIError{Code: "adapter_network_error", Message: "QQ Bot 心跳发送失败", Retryable: true}
@@ -317,23 +415,41 @@ func (r *QQRuntime) readGateway(ctx context.Context) error {
 	}
 }
 
-func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) {
+func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 	var d struct {
 		ID          string `json:"id"`
 		Content     string `json:"content"`
 		ChannelID   string `json:"channel_id"`
 		GuildID     string `json:"guild_id"`
 		GroupOpenID string `json:"group_openid"`
+		Timestamp   string `json:"timestamp"`
 		Author      struct {
-			ID       string `json:"id"`
-			Username string `json:"username"`
+			ID           string `json:"id"`
+			Username     string `json:"username"`
+			MemberOpenID string `json:"member_openid"`
+			UserOpenID   string `json:"user_openid"`
+			Bot          bool   `json:"bot"`
 		} `json:"author"`
 		OpenID string `json:"author_id"`
 	}
-	_ = json.Unmarshal(raw, &d)
+	if json.Unmarshal(raw, &d) != nil {
+		return &APIError{Code: "adapter_protocol_error", Message: "QQ 事件数据格式无效"}
+	}
 	now := time.Now().UTC()
-	e := Event{ID: d.ID, Type: kind, MessageID: d.ID, OccurredAt: now, Content: strings.TrimSpace(d.Content), Raw: append(json.RawMessage(nil), raw...)}
+	e := Event{ID: d.ID, Type: "message", SubType: kind, Platform: "qqbot", SenderRole: "unknown", IsBot: d.Author.Bot, MessageID: d.ID, OccurredAt: now, Content: strings.TrimSpace(d.Content), Raw: append(json.RawMessage(nil), raw...)}
+	if timestamp, err := time.Parse(time.RFC3339Nano, d.Timestamp); err == nil {
+		e.OccurredAt = timestamp.UTC()
+	}
 	switch kind {
+	case "RESUMED":
+		r.mu.Lock()
+		r.status.State = StateConnected
+		r.mu.Unlock()
+		return nil
+	case "GROUP_ADD_ROBOT", "GROUP_MSG_RECEIVE", "GROUP_DEL_ROBOT", "GROUP_MSG_REJECT":
+		e.Type = "notice"
+		e.MessageType = "group"
+		e.PeerID = d.GroupOpenID
 	case "READY":
 		var ready struct {
 			SessionID string                        `json:"session_id"`
@@ -347,46 +463,74 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) {
 		r.status.Nickname = ready.User.Username
 		r.status.ConnectionID = ready.SessionID
 		r.mu.Unlock()
-		return
+		return nil
 	case "GROUP_AT_MESSAGE_CREATE":
 		e.MessageType = "group"
 		e.PeerID = d.GroupOpenID
-		e.SenderID = d.OpenID
+		e.SenderID = d.Author.MemberOpenID
+		if e.SenderID == "" {
+			e.SenderID = d.OpenID
+		}
 		e.SenderName = d.Author.Username
 	case "C2C_MESSAGE_CREATE":
 		e.MessageType = "private"
-		e.PeerID = d.OpenID
-		e.SenderID = d.OpenID
+		e.PeerID = d.Author.UserOpenID
+		if e.PeerID == "" {
+			e.PeerID = d.OpenID
+		}
+		e.SenderID = e.PeerID
 		e.SenderName = d.Author.Username
 	case "AT_MESSAGE_CREATE", "MESSAGE_CREATE":
-		e.MessageType = "group"
+		e.MessageType = "channel"
 		e.PeerID = d.ChannelID
 		e.SenderID = d.Author.ID
 		e.SenderName = d.Author.Username
+		if kind == "AT_MESSAGE_CREATE" {
+			e.Content = leadingBotMention.ReplaceAllString(e.Content, "")
+		}
 	default:
-		return
+		return nil
 	}
 	r.mu.Lock()
+	e.SelfID = r.status.SelfID
 	r.status.Received++
 	r.status.LastReceivedAt = &now
 	r.mu.Unlock()
-	if e.ID == "" {
-		e.ID = newEcho()
+	if r.receive != nil {
+		return r.receive(e)
 	}
 	if r.onEvent != nil {
 		r.onEvent(e)
 	}
+	return nil
 }
 
 func (r *QQRuntime) Send(ctx context.Context, kind, peer, message string) (string, error) {
+	return r.SendReply(ctx, kind, peer, message, "")
+}
+func (r *QQRuntime) SendReply(ctx context.Context, kind, peer, message, reference string) (string, error) {
+	if r.Status().State != StateConnected {
+		return "", &APIError{Code: "adapter_offline", Message: "QQ Gateway 未连接", Retryable: true}
+	}
+	if _, err := r.accessToken(ctx); err != nil {
+		return "", err
+	}
 	path := r.config.APIBase
-	body := map[string]any{"content": message}
+	body := map[string]any{"content": message, "msg_type": 0}
+	if reference != "" {
+		body["msg_id"] = reference
+		body["msg_seq"] = 1
+	}
 	if kind == "group" {
-		path += "/v2/groups/" + peer + "/messages"
+		path += "/v2/groups/" + url.PathEscape(peer) + "/messages"
 	} else if kind == "private" {
-		path += "/v2/users/" + peer + "/messages"
+		path += "/v2/users/" + url.PathEscape(peer) + "/messages"
+	} else if kind == "channel" {
+		path += "/channels/" + url.PathEscape(peer) + "/messages"
+		delete(body, "msg_type")
+		delete(body, "msg_seq")
 	} else {
-		return "", &APIError{Code: "adapter_invalid_target", Message: "消息目标类型必须是 group 或 private"}
+		return "", &APIError{Code: "adapter_invalid_target", Message: "消息目标类型必须是 group、private 或 channel"}
 	}
 	var out struct {
 		ID string `json:"id"`
@@ -400,11 +544,56 @@ func (r *QQRuntime) Send(ctx context.Context, kind, peer, message string) (strin
 	return out.ID, nil
 }
 func (r *QQRuntime) Groups(ctx context.Context) ([]map[string]any, error) {
-	var out []map[string]any
-	if err := r.request(ctx, http.MethodGet, r.config.APIBase+"/users/@me/guilds", nil, &out, ""); err != nil {
+	if r.Status().State != StateConnected {
+		return nil, &APIError{Code: "adapter_offline", Message: "QQ Gateway 未连接", Retryable: true}
+	}
+	if _, err := r.accessToken(ctx); err != nil {
 		return nil, err
 	}
-	return out, nil
+	var out []map[string]any
+	after := ""
+	for page := 0; page < 100; page++ {
+		var guilds []map[string]any
+		path := r.config.APIBase + "/users/@me/guilds?limit=100"
+		if after != "" {
+			path += "&after=" + url.QueryEscape(after)
+		}
+		if err := r.request(ctx, http.MethodGet, path, nil, &guilds, ""); err != nil {
+			return nil, err
+		}
+		out = append(out, guilds...)
+		if len(guilds) < 100 {
+			break
+		}
+		next, _ := guilds[len(guilds)-1]["id"].(string)
+		if next == "" || next == after {
+			return nil, &APIError{Code: "adapter_protocol_error", Message: "频道目录分页游标未前进"}
+		}
+		after = next
+		if page == 99 {
+			return nil, &APIError{Code: "adapter_directory_limit", Message: "频道目录超过本次发现上限"}
+		}
+	}
+	groups := []map[string]any{}
+	for _, guild := range out {
+		id, ok := guild["id"].(string)
+		if !ok || id == "" {
+			continue
+		}
+		var channels []map[string]any
+		if err := r.request(ctx, http.MethodGet, r.config.APIBase+"/guilds/"+url.PathEscape(id)+"/channels", nil, &channels, ""); err != nil {
+			return nil, err
+		}
+		for _, ch := range channels {
+			if typ, ok := ch["type"].(float64); ok && typ != 0 {
+				continue
+			}
+			ch["peerType"] = "channel"
+			ch["peerId"] = ch["id"]
+			groups = append(groups, ch)
+		}
+	}
+	return groups, nil
 }
 
 func (r *QQRuntime) accessToken(ctx context.Context) (string, error) {
@@ -438,6 +627,8 @@ func (r *QQRuntime) accessToken(ctx context.Context) (string, error) {
 	return out.AccessToken, nil
 }
 func (r *QQRuntime) request(ctx context.Context, method, url string, body any, out any, token string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	r.mu.RLock()
 	retryAt := r.retryAt
 	r.mu.RUnlock()
@@ -516,13 +707,20 @@ func TestQQConnection(ctx context.Context, config QQConfig) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
+	if config.Mode == "webhook" {
+		return map[string]any{"connected": false, "authenticated": true, "testScope": "token_only", "notice": "需要另行完成公网 Webhook 地址验证和事件投递"}, nil
+	}
 	var g qqGateway
 	if config.GatewayURL != "" {
 		g.URL = config.GatewayURL
 	} else if err := r.request(ctx, http.MethodGet, config.APIBase+qqGatewayPath, nil, &g, token); err != nil {
 		return nil, err
 	}
-	return map[string]any{"connected": true, "authenticated": true, "gateway": g.URL, "intents": config.Intents}, nil
+	u, err := url.ParseRequestURI(g.URL)
+	if err != nil || u.Host == "" || (u.Scheme != "ws" && u.Scheme != "wss") {
+		return nil, &APIError{Code: "adapter_protocol_error", Message: "QQ Gateway 查询未返回有效的 WebSocket 地址"}
+	}
+	return map[string]any{"connected": false, "authenticated": true, "testScope": "token_gateway", "gateway": g.URL, "intents": config.Intents}, nil
 }
 
 // Do not retry a possibly delivered message automatically. Subsequent requests

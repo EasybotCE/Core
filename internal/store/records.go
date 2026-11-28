@@ -77,6 +77,31 @@ func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
 }
 
 func (s *Store) Delete(ctx context.Context, kind, id string) error {
+	if kind == "adapters" {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		result, err := tx.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind=? AND id=?`), kind, id)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return sql.ErrNoRows
+		}
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM social_groups WHERE adapter_id=?`), id); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM social_inbox WHERE adapter_id=?`), id); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind=? AND id=?`), kind, id)
 	if err != nil {
 		return err

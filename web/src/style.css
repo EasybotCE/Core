@@ -182,3 +182,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .groups-empty b{margin-top:.8rem;color:#31474e;font-size:14px}.groups-empty p,.groups-loading{color:#84949a;font-size:12px}.groups-empty p{max-width:24rem;margin:.4rem 0 0;line-height:1.6}
 .groups-error{padding:.8rem 1rem;border:1px solid #f0d8d3;border-radius:5px;background:#fcf0ee;color:#a94f45;font-size:13px}
 @media(max-width:640px){.groups-intro{align-items:flex-start}.groups-intro h1{font-size:25px}.source-hint{width:100%;margin:.3rem 0 0}.groups-toolbar{align-items:flex-end}.groups-toolbar label{flex:1}}
+
+/* 社交接入与会话设置 */
+.social-settings{display:grid;gap:16px;margin-top:18px;padding:20px;border:1px solid #e4e9ea;border-radius:6px;background:#fff;min-width:0}.social-settings h1{font-size:24px}.social-settings h2{font-size:17px}.social-settings p,.social-settings small{font-size:13px;color:#718087;overflow-wrap:anywhere}.social-actions{display:flex;flex-wrap:wrap;align-items:end;gap:12px}.social-group{display:flex;justify-content:space-between;align-items:center;gap:16px;border-top:1px solid #edf0f1;padding-top:16px}.scope-note{font-size:13px;padding:12px;background:#f8f4e9;color:#806729;line-height:1.7}.social-error{color:#aa5d50!important}.social-settings textarea{min-height:80px;border:1px solid #dce5e1;padding:10px}.social-settings button:disabled{opacity:.5;cursor:wait}@media(max-width:600px){.social-group{align-items:start;flex-direction:column}}
+
+.command-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;padding:18px;background:white;border:1px solid #e4e9ea;border-radius:6px}.command-wide{grid-column:1/-1}.command-section{padding:18px;margin-top:18px}.command-section summary{cursor:pointer;font-weight:600}.command-section p{margin:12px 0}.command-audit article{padding:12px 0;border-bottom:1px solid #edf0f1;overflow-wrap:anywhere}.command-settings pre{white-space:pre-wrap;overflow-wrap:anywhere}.command-settings select[multiple]{min-height:90px}
+
+.command-section.panel{min-height:0}.command-settings .social-group>div>small{display:block;margin-top:4px;overflow-wrap:anywhere}

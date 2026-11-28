@@ -62,6 +62,44 @@ func (f *adapterRuntimeFake) Groups(ctx context.Context, _ string) ([]map[string
 	return []map[string]any{{"group_id": "123"}}, f.record(ctx, "groups")
 }
 
+func TestAdapterDisableAndDeleteStopRuntimeBeforePersistence(t *testing.T) {
+	for _, operation := range []string{"disable", "delete"} {
+		t.Run(operation, func(t *testing.T) {
+			repo := newRecordRepositoryFake()
+			repo.items["a"] = Record{ID: "a", Kind: "adapters", Name: "a", Enabled: true, Detail: `{"adapterType":"Onebot11","config":{"AccessToken":"secret"}}`}
+			runtime := &adapterRuntimeFake{operationErr: errors.New("stop timeout")}
+			service := NewAdapters(repo, runtime, nil)
+			var err error
+			if operation == "disable" {
+				_, err = service.SetEnabled(context.Background(), "a", false)
+			} else {
+				err = service.Delete(context.Background(), "a")
+			}
+			if err == nil || repo.saves != 0 || repo.deletes != 0 {
+				t.Fatal("persisted despite failed stop")
+			}
+			runtime.operationErr = nil
+			if operation == "disable" {
+				item, e := service.SetEnabled(context.Background(), "a", false)
+				if e != nil || item.Enabled || strings.Contains(item.Detail, "secret") {
+					t.Fatal("bad disable response")
+				}
+			} else {
+				if e := service.Delete(context.Background(), "a"); e != nil {
+					t.Fatal(e)
+				}
+			}
+		})
+	}
+}
+
+func TestExplicitNewSecretWinsOverConfiguredMarker(t *testing.T) {
+	result := preserveSecret(json.RawMessage(`{"AppSecret":"old"}`), json.RawMessage(`{"AppSecret":"new","appSecretConfigured":true}`), "AppSecret", "appSecretConfigured")
+	if !strings.Contains(string(result), `"new"`) || strings.Contains(string(result), `"old"`) {
+		t.Fatal(string(result))
+	}
+}
+
 func TestAdaptersCreateDefaultsValidationAndRedaction(t *testing.T) {
 	for _, tc := range []struct{ kind, config, secret string }{
 		{"Onebot11", `{"url":"ws://localhost:3001","accessToken":"one-secret"}`, "one-secret"},

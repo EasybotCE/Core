@@ -61,6 +61,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: 前端会话回归
+        run: npm test --prefix web
       - name: 构建发布包
         run: node build.mjs
       - name: 上传发布包

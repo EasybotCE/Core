@@ -43,7 +43,7 @@ func (s *Adapters) Available() bool { return s.runtime != nil }
 
 func (s *Adapters) Types() []map[string]string {
 	return []map[string]string{
-		{"adapterType": "Onebot11", "displayName": "OneBot 11", "platformName": "onebot11"},
+		{"adapterType": "Onebot11", "displayName": "OneBot 11", "platformName": "qq"},
 		{"adapterType": "QQBot", "displayName": "QQ 官方 Bot", "platformName": "qqbot"},
 	}
 }
@@ -114,13 +114,40 @@ func (s *Adapters) Update(ctx context.Context, id, displayName, configJSON strin
 	}
 	// 配置已持久化后重启失败不回滚；保留原有成功响应并记录运行时故障。
 	if s.runtime != nil {
-		if status, err := s.runtime.Status(item.ID); err == nil && status.State != onebot11.StateStopped {
+		if status, err := s.runtime.Status(item.ID); err == nil && (status.State != onebot11.StateStopped && status.State != onebot11.StateStopping) {
 			if err := s.runtime.Restart(ctx, item.ID); err != nil && s.logger != nil {
 				s.logger.Warn("适配器 "+item.ID+" 更新配置后重启失败", "error", err)
 			}
 		}
 	}
 	return publicAdapterRecord(item), nil
+}
+
+// Enabled is the persisted startup preference, not a connection status.
+func (s *Adapters) SetEnabled(ctx context.Context, id string, enabled bool) (Record, error) {
+	old, err := s.repository.Get(ctx, "adapters", id)
+	if err != nil {
+		return Record{}, err
+	}
+	if !enabled && s.runtime != nil {
+		if _, err := s.Stop(ctx, id); err != nil {
+			return Record{}, err
+		}
+	}
+	old.Enabled = enabled
+	saved, err := s.repository.Save(ctx, old)
+	return publicAdapterRecord(saved), err
+}
+func (s *Adapters) Delete(ctx context.Context, id string) error {
+	if _, err := s.repository.Get(ctx, "adapters", id); err != nil {
+		return err
+	}
+	if s.runtime != nil {
+		if _, err := s.Stop(ctx, id); err != nil {
+			return err
+		}
+	}
+	return s.repository.Delete(ctx, "adapters", id)
 }
 
 func parseAdapterJSON(value string) (json.RawMessage, error) {
@@ -170,6 +197,8 @@ func (s *Adapters) Restart(ctx context.Context, id string) (onebot11.Status, err
 	if !s.Available() {
 		return onebot11.Status{}, ErrAdapterRuntimeUnavailable
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	if err := s.runtime.Restart(ctx, id); err != nil {
 		return onebot11.Status{}, err
 	}
@@ -197,14 +226,22 @@ func (s *Adapters) Capabilities(ctx context.Context, id string) ([]string, error
 	return s.runtime.Capabilities(ctx, id)
 }
 func (s *Adapters) Send(ctx context.Context, id, messageType, peerID, message string) (string, error) {
+	return s.SendReply(ctx, id, messageType, peerID, message, "")
+}
+func (s *Adapters) SendReply(ctx context.Context, id, messageType, peerID, message, reference string) (string, error) {
 	if !s.Available() {
 		return "", ErrAdapterRuntimeUnavailable
 	}
-	if peerID == "" || strings.TrimSpace(message) == "" || len(message) > 4000 {
+	if peerID == "" || len(peerID) > 128 || strings.ContainsAny(peerID, "/?#\\") || strings.TrimSpace(message) == "" || len(message) > 4000 || len(reference) > 256 {
 		return "", &ValidationError{Message: "peerId and a message of 1-4000 bytes are required"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if runtime, ok := s.runtime.(interface {
+		SendReply(context.Context, string, string, string, string, string) (string, error)
+	}); ok {
+		return runtime.SendReply(ctx, id, messageType, peerID, message, reference)
+	}
 	return s.runtime.Send(ctx, id, messageType, peerID, message)
 }
 func (s *Adapters) Groups(ctx context.Context, id string) ([]map[string]any, error) {
@@ -272,9 +309,7 @@ func preserveSecret(oldConfig, newConfig json.RawMessage, canonical, configuredK
 	if newToken == "" {
 		_ = json.Unmarshal(newValues[legacy], &newToken)
 	}
-	var configured bool
-	_ = json.Unmarshal(newValues[configuredKey], &configured)
-	if oldToken != "" && (newToken == "" || newToken == "********" || configured) {
+	if oldToken != "" && (newToken == "" || newToken == "********") {
 		newValues[canonical] = oldValues[canonical]
 		if len(newValues[canonical]) == 0 {
 			newValues[canonical] = oldValues[legacy]

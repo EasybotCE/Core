@@ -296,6 +296,61 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 		version = 7
 	}
+	if version < 8 {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS social_groups (
+            adapter_id VARCHAR(36) NOT NULL, peer_type VARCHAR(16) NOT NULL, peer_id VARCHAR(128) NOT NULL,
+            name VARCHAR(255) NOT NULL, enabled BOOLEAN NOT NULL DEFAULT FALSE,
+            commands_enabled BOOLEAN NOT NULL DEFAULT FALSE, updated_at TIMESTAMP NOT NULL,
+            PRIMARY KEY(adapter_id,peer_type,peer_id))`); err == nil {
+			_, err = tx.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 8, time.Now().UTC())
+		}
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+	}
+	if version < 9 {
+		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS social_inbox (
+            event_key VARCHAR(64) PRIMARY KEY, adapter_id VARCHAR(36) NOT NULL,
+            payload TEXT NOT NULL, finished BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 9, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	if version < 10 {
+		hasColumn, err := s.socialAllowedColumn(ctx)
+		if err != nil {
+			return err
+		}
+		if !hasColumn {
+			if _, err := s.db.ExecContext(ctx, `ALTER TABLE social_groups ADD COLUMN allowed_commands TEXT`); err != nil {
+				return err
+			}
+		}
+		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS command_executions (
+            id VARCHAR(64) PRIMARY KEY, command_id VARCHAR(36) NOT NULL, adapter_id VARCHAR(36) NOT NULL,
+            peer_type VARCHAR(16) NOT NULL, peer_id VARCHAR(128) NOT NULL, sender_id VARCHAR(128) NOT NULL,
+            event_id VARCHAR(255) NOT NULL, state VARCHAR(32) NOT NULL, reason VARCHAR(128) NOT NULL,
+            duration_ms BIGINT NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL)`); err != nil {
+			return err
+		}
+		if err := s.socialIndexes(ctx); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 10, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

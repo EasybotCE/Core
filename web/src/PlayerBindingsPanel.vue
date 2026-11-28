@@ -44,7 +44,7 @@ onMounted(load)
 <template>
   <section class="binding-workspace">
     <header class="binding-header">
-      <div><span class="binding-kicker">PLAYER IDENTITY</span><h1>玩家与绑定</h1><p>验证码由强制绑定服务器的玩家进服流程生成，玩家在群内发送“绑定 验证码”完成验证。</p></div>
+      <div><span class="binding-kicker">PLAYER IDENTITY</span><h1>玩家与绑定</h1><p>本期仅管理已有绑定关系和审计；新的游戏身份验证与服务器对接暂不开放。</p></div>
       <button class="binding-refresh" type="button" :disabled="busy" @click="load"><RefreshCw :size="15" />刷新</button>
     </header>
     <p v-if="error" class="binding-alert error" role="alert">{{ error }}</p>

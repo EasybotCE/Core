@@ -49,6 +49,12 @@ func (s *Records) List(ctx context.Context, kind string) ([]Record, error) {
 }
 
 func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
+	if err := ValidateCommandRecord(item); err != nil {
+		return Record{}, err
+	}
+	if err := s.validateCommandIdentity(ctx, item); err != nil {
+		return Record{}, err
+	}
 	if !recordKindAvailable(item.Kind) {
 		return Record{}, unavailableRecordKind()
 	}
@@ -67,6 +73,12 @@ func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
 }
 
 func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
+	if err := ValidateCommandRecord(item); err != nil {
+		return Record{}, err
+	}
+	if err := s.validateCommandIdentity(ctx, item); err != nil {
+		return Record{}, err
+	}
 	if !recordKindAvailable(item.Kind) {
 		return Record{}, unavailableRecordKind()
 	}

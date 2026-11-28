@@ -17,6 +17,9 @@ const (
 )
 
 type Status struct {
+	Transport      string     `json:"transport,omitempty"`
+	QueueError     string     `json:"queueError,omitempty"`
+	DroppedEvents  uint64     `json:"droppedEvents"`
 	State          State      `json:"state"`
 	ConnectedAt    *time.Time `json:"connectedAt,omitempty"`
 	LastReceivedAt *time.Time `json:"lastReceivedAt,omitempty"`
@@ -31,6 +34,10 @@ type Status struct {
 }
 
 type Event struct {
+	Platform      string          `json:"platform"`
+	AdapterID     string          `json:"adapterId"`
+	SenderRole    string          `json:"senderRole"`
+	IsBot         bool            `json:"isBot"`
 	ID            string          `json:"id"`
 	Type          string          `json:"type"`
 	SubType       string          `json:"subType,omitempty"`
