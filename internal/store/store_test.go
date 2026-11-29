@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"easybot/internal/command"
 	"errors"
 	"os"
 	"path/filepath"
@@ -33,7 +34,7 @@ func TestRecordLifecycle(t *testing.T) {
 	defer db.Close()
 
 	ctx := context.Background()
-	created, err := db.Save(ctx, Record{Kind: "commands", Name: "!status", Detail: `{"mode":"text"}`, Enabled: true})
+	created, err := db.Save(ctx, Record{Kind: "commands", Name: "!status", Detail: contractJSON(t, command.DefaultCommandConfig()), Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}

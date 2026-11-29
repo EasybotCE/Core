@@ -7,7 +7,8 @@ import PlayerBindingsPanel from './PlayerBindingsPanel.vue'
 import SocialGroupsPanel from './SocialGroupsPanel.vue'
 import AdapterDiagnostics from './AdapterDiagnostics.vue'
 import CommandsPanel from './CommandsPanel.vue'
-import { createApiClient } from './api'
+import CommandPreviewPanel from './components/CommandPreviewPanel.vue'
+import { api, setUnauthorizedHandler } from './api'
 import { navigation as nav } from './navigation'
 import type { AdapterStatus, BridgeStatus, Entry, LogEntry, LogPage, LogStatus } from './models'
 import { Activity, ArrowUpRight, Check, ChevronDown, CircleHelp, LogOut, Plus, Radio, Search, Settings2, Shield, Trash2, X } from '@lucide/vue'
@@ -19,7 +20,7 @@ const logQuery = ref(''), logLevel = ref(''), logComponent = ref(''), logRequest
 const authChecked = ref(false), authenticated = ref(false), authRequired = ref(true), authBusy = ref(false), authError = ref(''), authPassword = ref('')
 const toastType = ref<'success' | 'error'>('success')
 let toastTimer: number | undefined
-const api = createApiClient(() => { authenticated.value = false })
+setUnauthorizedHandler(() => { authenticated.value = false })
 const editing = ref<Entry | null>(null), name = ref(''), detail = ref('{}'), enabled = ref(true), adapterType = ref('Onebot11'), modalError = ref(''), initialDetail = ref('{}')
 const onebotURL = ref('ws://127.0.0.1:3001/'), onebotToken = ref(''), onebotTokenConfigured = ref(false), onebotHeartbeat = ref(true), onebotHeartbeatInterval = ref(15000)
 const adapterBusy = ref<Record<string, boolean>>({})
@@ -136,7 +137,7 @@ async function testAdapter(item: Entry) { if (adapterBusy.value[item.id]) return
           @clear-error="error = ''"
         />
         <SocialGroupsPanel v-else-if="selected === 'groups'" :adapters="adapters" :api="api" />
-        <CommandsPanel v-else-if="selected === 'commands'" :adapters="adapters" :api="api" />
+        <section v-else-if="selected === 'commands'"><CommandsPanel :adapters="adapters" :api="api" /><CommandPreviewPanel /></section>
         <PlayerBindingsPanel v-else-if="selected === 'players'" :api="api" />
         <section v-else>
           <div class="mb-6 flex items-end justify-between gap-3"><div><div class="mb-1.5 flex items-center gap-2 text-[13px] text-[#89959a]"><i class="size-1.5 rounded-full bg-[#d89e4c]"></i>{{ current.group }}</div><h1 class="text-2xl font-semibold tracking-normal">{{ title }}</h1><p class="mt-1 text-[13px] text-[#879398]">{{ descriptions[selected] }}</p></div><button class="btn-primary" @click="newEntry"><Plus :size="16" />新建配置</button></div>

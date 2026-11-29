@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"easybot/internal/command"
 	"easybot/internal/model"
 )
 
@@ -49,7 +50,7 @@ func (s *Records) List(ctx context.Context, kind string) ([]Record, error) {
 }
 
 func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
-	if err := ValidateCommandRecord(item); err != nil {
+	if err := validateEditableCommandRecord(item); err != nil {
 		return Record{}, err
 	}
 	if err := s.validateCommandIdentity(ctx, item); err != nil {
@@ -73,7 +74,7 @@ func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
 }
 
 func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
-	if err := ValidateCommandRecord(item); err != nil {
+	if err := validateEditableCommandRecord(item); err != nil {
 		return Record{}, err
 	}
 	if err := s.validateCommandIdentity(ctx, item); err != nil {
@@ -113,4 +114,13 @@ func publicRecord(item Record) Record {
 		return publicAdapterRecord(item)
 	}
 	return item
+}
+
+// Versioned preview configurations are saved independently from live text commands.
+func validateEditableCommandRecord(item Record) error {
+	if item.Kind == "commands" && command.IsVersionedCommandConfig(item.Detail) {
+		_, err := command.ValidateCommandConfig(item.Detail)
+		return err
+	}
+	return ValidateCommandRecord(item)
 }

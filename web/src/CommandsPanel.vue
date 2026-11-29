@@ -15,7 +15,7 @@ function split(s: string) { return s.split(/[\s,，]+/).filter(Boolean) }
 function platformOf(id: string) { try { return JSON.parse(props.adapters.find(a => a.id === id)?.detail || '{}').adapterType === 'QQBot' ? 'qqbot' : 'qq' } catch { return 'qq' } }
 async function load() {
   const [commands, roles, history] = await Promise.all([props.api<Entry[]>('/api/v1/records?kind=commands'), props.api<Entry[]>('/api/v1/records?kind=command-identities'), props.api<Audit[]>('/api/v1/commands/audit')])
-  items.value = commands; identities.value = roles; audits.value = history
+  items.value = commands.filter(item => { try { return !("schemaVersion" in JSON.parse(item.detail)) } catch { return true } }); identities.value = roles; audits.value = history
 }
 async function run(action: () => Promise<void>) { if (busy.value) return; busy.value = true; error.value = ''; notice.value = ''; try { await action() } catch (e) { error.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false } }
 function edit(item?: Entry) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"easybot/internal/adapter/types"
 	"easybot/internal/application"
+	"easybot/internal/command"
 	"easybot/internal/model"
 	"easybot/internal/store"
 	"encoding/json"
@@ -222,5 +223,50 @@ func TestInvalidCommandCannotBeSaved(t *testing.T) {
 		if _, err := application.NewRecords(db).Update(ctx, item); err == nil {
 			t.Fatal("accepted invalid config", raw)
 		}
+	}
+}
+
+func TestVersionedPreviewCoexistsWithRuntimeCommands(t *testing.T) {
+	db, service, sender, runtimeItem, event := fixture(t)
+	ctx := context.Background()
+	records := application.NewRecords(db)
+	// Existing runtime records must still pass both application and storage validation.
+	runtimeItem.Name = "updated runtime"
+	if _, err := records.Update(ctx, runtimeItem); err != nil {
+		t.Fatal(err)
+	}
+	config := command.DefaultCommandConfig()
+	config.Permission, config.Identity = "custom", "hypothetical-identity"
+	config.Triggers = []string{"hello 世界"}
+	config.Match = "regex"
+	raw, _ := json.Marshal(config)
+	preview, err := records.Create(ctx, model.Record{Kind: "commands", Name: "preview", Detail: string(raw), Enabled: true})
+	if err != nil {
+		t.Fatal("hypothetical identities must not require runtime identity records", err)
+	}
+	if _, err := records.Update(ctx, preview); err != nil {
+		t.Fatal(err)
+	}
+	decision, err := service.Simulate(ctx, preview.ID, event)
+	if err != nil || decision.Matched || decision.Allowed {
+		t.Fatal("preview entered runtime simulation", decision, err)
+	}
+	if err := records.Delete(ctx, "commands", runtimeItem.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Handle(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	audits, err := db.CommandAudits(ctx)
+	if err != nil || len(audits) != 0 || len(sender.messages) != 0 {
+		t.Fatal("preview executed or wrote audit", audits, sender.messages, err)
+	}
+	preview.Detail = `{"schemaVersion":0,"keyword":"hi","reply":"unsafe"}`
+	if _, err := records.Update(ctx, preview); err == nil {
+		t.Fatal("invalid preview version fell through to runtime validation")
+	}
+	stored, err := db.Get(ctx, "commands", preview.ID)
+	if err != nil || stored.Detail != string(raw) {
+		t.Fatal("failed update changed preview", err)
 	}
 }

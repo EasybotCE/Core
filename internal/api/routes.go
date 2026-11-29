@@ -6,6 +6,7 @@ func (s *server) registerRoutes(mux *http.ServeMux) {
 	s.registerSystemRoutes(mux)
 	s.registerAuthRoutes(mux)
 	s.registerRecordRoutes(mux)
+	s.registerCommandDiagnosticRoutes(mux)
 	s.registerAdapterRoutes(mux)
 	s.registerLogRoutes(mux)
 	s.registerBridgeRoutes(mux)
@@ -76,4 +77,10 @@ func (s *server) registerBindingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/bindings/confirm", s.confirmBinding)
 	mux.HandleFunc("DELETE /api/v1/bindings/{id}", s.deleteBinding)
 	mux.HandleFunc("GET /api/v1/bindings/audit", s.bindingAudit)
+}
+
+func (s *server) registerCommandDiagnosticRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/commands/validate", s.validateCommand)
+	mux.HandleFunc("POST /api/v1/commands/simulate", s.simulateCommandDraft)
+	mux.HandleFunc("POST /api/v1/commands/diagnose", s.diagnoseCommands)
 }

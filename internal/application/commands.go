@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"easybot/internal/adapter/types"
+	"easybot/internal/command"
 	"easybot/internal/model"
 	"encoding/hex"
 	"encoding/json"
@@ -157,7 +158,7 @@ func inScope(values []string, value string) bool { return len(values) == 0 || in
 func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (CommandDecision, TextCommand) {
 	d := CommandDecision{CommandID: item.ID, Reason: "no_match", Args: []string{}}
 	var c TextCommand
-	if ValidateCommandRecord(item) != nil || json.Unmarshal([]byte(item.Detail), &c) != nil {
+	if command.IsVersionedCommandConfig(item.Detail) || ValidateCommandRecord(item) != nil || json.Unmarshal([]byte(item.Detail), &c) != nil {
 		d.Reason = "invalid_config"
 		return d, c
 	}

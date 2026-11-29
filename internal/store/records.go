@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"easybot/internal/command"
 
 	"database/sql"
 	"easybot/internal/model"
@@ -48,6 +49,11 @@ func (s *Store) List(ctx context.Context, kind string) ([]Record, error) {
 }
 
 func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
+	if item.Kind == "commands" && command.IsVersionedCommandConfig(item.Detail) {
+		if _, err := command.ValidateCommandConfig(item.Detail); err != nil {
+			return item, err
+		}
+	}
 	if !Kinds[item.Kind] {
 		return item, errors.New("unsupported record kind")
 	}
