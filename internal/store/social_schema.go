@@ -5,6 +5,10 @@ import "context"
 // MySQL DDL commits implicitly. Check the column so an interrupted migration
 // can resume after ALTER succeeded but before its version receipt was written.
 func (s *Store) socialAllowedColumn(ctx context.Context) (bool, error) {
+	return s.socialColumn(ctx, "allowed_commands")
+}
+
+func (s *Store) socialColumn(ctx context.Context, column string) (bool, error) {
 	if s.dialect == "sqlite" {
 		rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(social_groups)`)
 		if err != nil {
@@ -18,18 +22,18 @@ func (s *Store) socialAllowedColumn(ctx context.Context) (bool, error) {
 			if err = rows.Scan(&cid, &name, &typ, &notnull, &value, &pk); err != nil {
 				return false, err
 			}
-			if name == "allowed_commands" {
+			if name == column {
 				return true, nil
 			}
 		}
 		return false, rows.Err()
 	}
-	query := `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='social_groups' AND column_name='allowed_commands'`
+	query := `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='social_groups' AND column_name=?`
 	if s.dialect == "mysql" {
-		query = `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='social_groups' AND column_name='allowed_commands'`
+		query = `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='social_groups' AND column_name=?`
 	}
 	var n int
-	err := s.db.QueryRowContext(ctx, query).Scan(&n)
+	err := s.db.QueryRowContext(ctx, s.query(query), column).Scan(&n)
 	return n > 0, err
 }
 func (s *Store) socialIndexes(ctx context.Context) error {

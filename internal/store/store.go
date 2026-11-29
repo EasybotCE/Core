@@ -351,6 +351,31 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	if version < 11 {
+		hasColumn, err := s.socialColumn(ctx, "activation_blocked")
+		if err != nil {
+			return err
+		}
+		if !hasColumn {
+			// Old disabled rows cannot distinguish discovery from administrator
+			// intent. Protect them on upgrade; future discoveries default to false.
+			if _, err = s.db.ExecContext(ctx, `ALTER TABLE social_groups ADD COLUMN activation_blocked BOOLEAN NOT NULL DEFAULT FALSE`); err != nil {
+				return err
+			}
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE social_groups SET activation_blocked=TRUE WHERE enabled=FALSE`); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS social_group_activations (
+            event_key VARCHAR(64) PRIMARY KEY, adapter_id VARCHAR(36) NOT NULL,
+            state VARCHAR(32) NOT NULL, reply_state VARCHAR(32) NOT NULL,
+            updated_at TIMESTAMP NOT NULL)`); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 11, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

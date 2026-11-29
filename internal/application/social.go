@@ -62,7 +62,7 @@ func (s *SocialGroups) List(ctx context.Context, id string) (SocialDirectory, er
 		}
 	}
 	result.Items, err = s.repository.SocialGroups(ctx, id)
-	result.Notice = "新发现的会话默认停用；群命令需要单独启用；空命令范围代表允许所有符合自身权限的命令。QQ 官方 Bot 的频道通过频道 API 发现，普通群仅在收到消息后观测，不提供普通群完整列表。"
+	result.Notice = "新发现的会话默认停用；可在管理台启用群和群命令，QQ 普通群可由成员 @当前机器人并发送“启用”首次开启两项；管理台停用的群必须在管理台重新启用，已启用群不会被指令改写命令设置。空命令范围代表允许所有符合自身权限的命令。QQ 官方 Bot 的频道通过频道 API 发现，普通群仅在收到消息后观测，不提供普通群完整列表。"
 	return result, err
 }
 func (s *SocialGroups) Save(ctx context.Context, g model.SocialGroup) (model.SocialGroup, error) {

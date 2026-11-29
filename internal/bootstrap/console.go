@@ -41,11 +41,11 @@ func (h *consoleHandler) Handle(_ context.Context, record slog.Record) error {
 			module = consoleModule(attr.Value.Resolve().String())
 			return true
 		}
-		if attr.Key == "error" {
+		if attr.Key == "error" || attr.Key == "event" || attr.Key == "adapter" || attr.Key == "transport" || attr.Key == "activation" || attr.Key == "peerType" || attr.Key == "group" {
 			errorText := runtime.Redact(attr.Value.Resolve().String())
 			errorText = strings.ReplaceAll(strings.ReplaceAll(errorText, "\r", " "), "\n", " ")
 			if errorText != "" {
-				attributes = append(attributes, "error="+strconv.Quote(errorText))
+				attributes = append(attributes, attr.Key+"="+strconv.Quote(errorText))
 			}
 		}
 		return true

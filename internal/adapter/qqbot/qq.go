@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	adaptertypes "easybot/internal/adapter/types"
+	"easybot/internal/security"
 	"github.com/gorilla/websocket"
 )
 
@@ -47,6 +49,7 @@ const (
 type QQConfig struct {
 	Mode       string `json:"Mode"`
 	AppID      string `json:"AppID"`
+	BotOpenID  string `json:"BotOpenID"`
 	AppSecret  string `json:"AppSecret"`
 	Intents    int    `json:"Intents"`
 	APIBase    string `json:"APIBase"`
@@ -96,6 +99,9 @@ func ParseQQConfig(raw json.RawMessage) (QQConfig, error) {
 	if strings.TrimSpace(c.AppID) == "" || strings.TrimSpace(c.AppSecret) == "" {
 		return QQConfig{}, &APIError{Code: "adapter_config_invalid", Message: "QQ Bot 必须配置 AppID 和 AppSecret"}
 	}
+	if c.BotOpenID != "" && !regexp.MustCompile(`^[0-9A-Za-z]{1,128}$`).MatchString(c.BotOpenID) {
+		return QQConfig{}, &APIError{Code: "adapter_config_invalid", Message: "机器人群 OpenID 必须为 1-128 位字母或数字"}
+	}
 	for _, value := range []string{c.APIBase, c.TokenURL} {
 		u, err := url.ParseRequestURI(value)
 		if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1"))) {
@@ -121,9 +127,12 @@ type qqGateway struct {
 	URL string `json:"url"`
 }
 
-var leadingBotMention = regexp.MustCompile(`^(?:<@!?[0-9]+>\s*)+`)
+var leadingMentionTarget = regexp.MustCompile(`^<@!?([0-9A-Za-z]+)>\s*`)
+
+var leadingBotMention = regexp.MustCompile(`^(?:<@!?[0-9A-Za-z]+>\s*)+`)
 
 type QQRuntime struct {
+	logger      *slog.Logger
 	receive     func(Event) error
 	id          string
 	config      QQConfig
@@ -142,7 +151,14 @@ type QQRuntime struct {
 }
 
 func NewQQRuntime(id string, config QQConfig, onEvent func(Event)) *QQRuntime {
-	return &QQRuntime{id: id, config: config, onEvent: onEvent, status: Status{State: StateStopped}}
+	return &QQRuntime{id: id, config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+}
+
+// SetLogger must be called before Start or Webhook delivery begins.
+func (r *QQRuntime) SetLogger(logger *slog.Logger) {
+	if logger != nil {
+		r.logger = logger.With("adapter", r.id)
+	}
 }
 
 func (r *QQRuntime) Status() Status { r.mu.RLock(); defer r.mu.RUnlock(); return r.status }
@@ -416,9 +432,13 @@ func (r *QQRuntime) readGateway(ctx context.Context) error {
 }
 
 func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
+	r.logger.Info("收到 QQ 平台事件", "event", kind, "transport", r.config.Mode)
 	var d struct {
-		ID          string `json:"id"`
-		Content     string `json:"content"`
+		ID       string `json:"id"`
+		Content  string `json:"content"`
+		Mentions []struct {
+			ID string `json:"id"`
+		} `json:"mentions"`
 		ChannelID   string `json:"channel_id"`
 		GuildID     string `json:"guild_id"`
 		GroupOpenID string `json:"group_openid"`
@@ -464,12 +484,43 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 		r.status.ConnectionID = ready.SessionID
 		r.mu.Unlock()
 		return nil
-	case "GROUP_AT_MESSAGE_CREATE":
+	case "GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE":
+		e.OriginalContent = d.Content
+		self := r.Status().SelfID
+		isSelfMention := func(id string) bool {
+			return id != "" && (id == self || id == r.config.AppID || id == r.config.BotOpenID)
+		}
+		e.Mentioned = kind == "GROUP_AT_MESSAGE_CREATE"
+		for _, mention := range d.Mentions {
+			if isSelfMention(mention.ID) {
+				e.Mentioned = true
+			}
+		}
+		// Only remove leading mentions of this bot. The AT event itself proves
+		// its leading target; general events require an explicit known identity.
+		for {
+			match := leadingMentionTarget.FindStringSubmatch(e.Content)
+			if len(match) == 0 {
+				break
+			}
+			if !isSelfMention(match[1]) && kind != "GROUP_AT_MESSAGE_CREATE" {
+				break
+			}
+			e.Mentioned = true
+			e.Content = strings.TrimSpace(strings.TrimPrefix(e.Content, match[0]))
+			// A second unknown target may be a command argument, not this bot.
+			if !isSelfMention(match[1]) {
+				break
+			}
+		}
 		e.MessageType = "group"
 		e.PeerID = d.GroupOpenID
 		e.SenderID = d.Author.MemberOpenID
 		if e.SenderID == "" {
 			e.SenderID = d.OpenID
+		}
+		if e.SenderID == "" {
+			e.SenderID = d.Author.ID
 		}
 		e.SenderName = d.Author.Username
 	case "C2C_MESSAGE_CREATE":
@@ -489,6 +540,7 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 			e.Content = leadingBotMention.ReplaceAllString(e.Content, "")
 		}
 	default:
+		r.logger.Debug("QQ 事件类型尚未处理", "event", kind)
 		return nil
 	}
 	r.mu.Lock()
@@ -669,11 +721,12 @@ func (r *QQRuntime) request(ctx context.Context, method, url string, body any, o
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		message := fmt.Sprintf("QQ Bot API 返回 HTTP %d", resp.StatusCode)
+		message += r.responseErrorDetail(data, resp.Header.Get("X-Tps-Trace-Id"))
 		switch resp.StatusCode {
 		case http.StatusUnauthorized:
-			return &APIError{Code: "adapter_auth_failed", Message: "QQ Bot 鉴权失败，请检查 AppID 与 AppSecret", Retryable: false}
+			return &APIError{Code: "adapter_auth_failed", Message: "QQ Bot 鉴权失败，请检查 AppID 与 AppSecret；" + message, Retryable: false}
 		case http.StatusForbidden:
-			return &APIError{Code: "adapter_permission_denied", Message: "QQ Bot 权限不足，请检查机器人权限与事件订阅", Retryable: false}
+			return &APIError{Code: "adapter_permission_denied", Message: "QQ Bot 权限不足，请检查机器人权限与事件订阅；" + message, Retryable: false}
 		case http.StatusTooManyRequests:
 			delay := retryAfter(resp.Header.Get("Retry-After"), time.Now())
 			r.mu.Lock()
@@ -681,7 +734,7 @@ func (r *QQRuntime) request(ctx context.Context, method, url string, body any, o
 				r.retryAt = until
 			}
 			r.mu.Unlock()
-			return &APIError{Code: "adapter_rate_limited", Message: "QQ Bot API 请求频率受限", Retryable: true}
+			return &APIError{Code: "adapter_rate_limited", Message: "QQ Bot API 请求频率受限；" + message, Retryable: true}
 		default:
 			retryable := resp.StatusCode >= http.StatusInternalServerError
 			return &APIError{Code: "adapter_api_failed", Message: message, Retryable: retryable}
@@ -691,6 +744,47 @@ func (r *QQRuntime) request(ctx context.Context, method, url string, body any, o
 		return &APIError{Code: "adapter_protocol_error", Message: "QQ Bot API 响应无效"}
 	}
 	return nil
+}
+
+// Only expose documented diagnostic fields, never the complete response body.
+func (r *QQRuntime) responseErrorDetail(data []byte, trace string) string {
+	var body struct {
+		Code    json.RawMessage `json:"code"`
+		Message string          `json:"message"`
+	}
+	clean := func(value string, limit int) string {
+		r.mu.RLock()
+		token := r.token
+		r.mu.RUnlock()
+		for _, secret := range []string{r.config.AppSecret, token} {
+			if secret != "" {
+				value = strings.ReplaceAll(value, secret, "[REDACTED]")
+			}
+		}
+		value = strings.Join(strings.Fields(security.Redact(value)), " ")
+		runes := []rune(value)
+		if len(runes) > limit {
+			value = string(runes[:limit]) + "…"
+		}
+		return value
+	}
+	detail := ""
+	if json.Unmarshal(data, &body) == nil {
+		var code any
+		if json.Unmarshal(body.Code, &code) == nil {
+			switch code.(type) {
+			case string, float64:
+				detail += "；QQ 错误码：" + clean(string(body.Code), 64)
+			}
+		}
+		if message := clean(body.Message, 500); message != "" {
+			detail += "；平台说明：" + message
+		}
+	}
+	if trace = clean(trace, 128); trace != "" {
+		detail += "；QQ trace：" + trace
+	}
+	return detail
 }
 func (r *QQRuntime) fail(err error) {
 	r.mu.Lock()
