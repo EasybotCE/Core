@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ type ConfigurationRepository interface {
 }
 
 type Manager struct {
+	logger      *slog.Logger
 	processor   func(string, Event) error
 	inbox       SocialInbox
 	wake        chan struct{}
@@ -38,6 +40,9 @@ type Manager struct {
 
 // SetProcessor installs an error-aware consumer before any adapters start.
 func (m *Manager) SetProcessor(process func(string, Event) error) { m.processor = process }
+
+// SetLogger installs runtime diagnostics before adapters start.
+func (m *Manager) SetLogger(logger *slog.Logger) { m.logger = logger }
 
 type SocialInbox interface {
 	EnqueueSocial(context.Context, string, Event) error
@@ -274,6 +279,7 @@ func (m *Manager) start(ctx context.Context, id string) (result error) {
 			return parseErr
 		}
 		qr := qqbot.NewQQRuntime(id, config, nil)
+		qr.SetLogger(m.logger)
 		qr.SetReceiver(func(event Event) error { event.AdapterID = id; event.Platform = "qqbot"; return m.enqueue(id, event) })
 		runtime = qr
 	} else {

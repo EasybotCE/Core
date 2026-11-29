@@ -1,0 +1,390 @@
+# EasyBotCE API 调用手册
+
+本文说明当前 Core 中可调用的管理 HTTP API，以及 Minecraft 插件连接 Core 所用的 Bridge WebSocket v2 协议。接口说明以当前路由和运行时代码为准；不代表尚未实现的 Minecraft 插件本体，也不替代真实服务端互通验收。
+
+## 1. 地址与传输
+
+| 服务 | 默认地址 | 用途 |
+| --- | --- | --- |
+| 管理 WebUI / HTTP API | `http://<core-host>:5001` | 管理登录、服务器与同步规则配置、状态查看 |
+| Minecraft Bridge | `ws://<core-host>:26991/bridge` | Minecraft 插件与 Core 的长连接 |
+
+配置文件中的 `server.address` 和 `bridge.address` 分别控制监听地址。Bridge TLS 独立于管理站点 TLS：配置 `bridge.tls.certificate` 与 `bridge.tls.privateKey` 后，插件使用 `wss://<core-host>:26991/bridge`。默认配置未启用 TLS；跨不可信网络连接必须使用 TLS，并通过防火墙限制可访问范围。`0.0.0.0` 是服务端绑定地址，不是客户端应连接的主机名。
+
+管理 API 的 JSON 请求使用 `Content-Type: application/json`，请求体最大 1 MiB。除健康检查、登录和会话检查等明确公开的路径外，`/api/v1/*` 需要管理登录 cookie；Bridge 使用单独的服务器令牌派生 HMAC，不使用管理 cookie。
+
+## 2. 管理 API 登录
+
+首次启动后，使用 `config.json` 中的 `auth.password` 登录。成功响应会设置 `HttpOnly`、`SameSite=Strict` 的 `easybot_session` cookie，有效期 7 天。建议让 HTTP 客户端自动保存并回送 cookie；当前 API 不接受 Bearer token 鉴权。
+
+```sh
+BASE=http://127.0.0.1:5001
+
+curl -i -c cookies.txt \
+  -H 'Content-Type: application/json' \
+  -d '{"password":"<管理密码>"}' \
+  "$BASE/api/v1/auth/login"
+
+curl -b cookies.txt "$BASE/api/v1/auth/session"
+```
+
+成功登录返回 `200 {"authenticated":true}`。错误密码返回 `401`；同一来源在 5 分钟窗口内最多 10 次登录尝试，超限返回 `429` 和 `Retry-After`。退出使用 `POST /api/v1/auth/logout`，成功返回 `204`。
+
+可匿名调用 `GET /api/v1/health`、`GET /api/v1/setup/status`、`GET /api/v1/auth/session` 和 `POST /api/v1/auth/login`。`GET /api/v1/app/info`、`GET /api/v1/dashboard/data` 及其余管理 API 均需 cookie。
+
+## 3. Minecraft 服务端记录与令牌
+
+Bridge 只接受已创建且 `enabled: true` 的 `servers` 记录。创建记录时，`detail` 是一个 JSON 字符串；Core 会在其中自动生成随机 Bridge token。保存响应里的服务器记录 `id` 和 `detail.token`，分别填入插件的 `server_id` 与本地共享密钥配置。不要把 token 放入日志、聊天或公开问题报告。
+
+```sh
+curl -b cookies.txt -H 'Content-Type: application/json' \
+  -d '{"kind":"servers","name":"生存服","detail":"{}","enabled":true}' \
+  "$BASE/api/v1/records"
+```
+
+典型响应（时间和 ID 示例）：
+
+```json
+{
+  "id": "<server-record-id>",
+  "kind": "servers",
+  "name": "生存服",
+  "detail": "{\"token\":\"<随机令牌>\"}",
+  "enabled": true,
+  "createdAt": "2026-01-01T00:00:00Z",
+  "updatedAt": "2026-01-01T00:00:00Z"
+}
+```
+
+注意：`detail` 的外层类型是字符串，字符串内容才是 JSON。更新服务器记录可使用 `PUT /api/v1/records/servers/{id}`，请求包含 `name`、`detail` 和 `enabled`。如果更新 detail 时省略 token，Core 会保留原 token；停用记录或更换 token 会撤销当前连接。
+
+管理员也可以轮换令牌：
+
+```sh
+curl -b cookies.txt -X POST "$BASE/api/v1/servers/<server-record-id>/token"
+```
+
+返回 `200 {"serverId":"...","token":"<新令牌>"}`。轮换成功后当前 Bridge 会话立即断开，插件必须改用新令牌重新连接。删除服务器记录使用 `DELETE /api/v1/records/servers/{id}`，同时关闭现有连接。
+
+服务器 detail 可选加入绑定设置，例如：
+
+```json
+{"token":"<令牌>","requireBinding":true,"kickMessage":"请先绑定账号：绑定 #code（#time 后过期）"}
+```
+
+若启用 `requireBinding`，未绑定玩家加入时会通过 `PLAYER_JOIN` 回调要求插件踢出玩家并显示提示；不要仅凭配置写入成功就推断插件已实现或已执行该回调。
+
+## 4. 配置 Minecraft 与社交群同步
+
+Core 通过 `sync-rules` 记录把一个 Minecraft 服务器与一个已启用的社交群连接起来。配置中的 `adapterId` 是适配器记录 ID，`groupId` 是适配器对应的群 ID。
+
+1. 创建并启动可用的社交适配器。
+2. 用 `GET /api/v1/social/groups?adapterId=<adapter-id>` 发现或读取会话；群需要处于启用状态。更新群设置的路径为 `PUT /api/v1/social/groups/{adapterId}/{peerType}/{peerId}`，`peerType` 当前支持 `group` 或 `channel`。请求体至少包含 `enabled` 与 `commandsEnabled`，并可带 `name`、`allowedCommands`。
+3. 创建启用的 `sync-rules` 记录：
+
+```sh
+curl -b cookies.txt -H 'Content-Type: application/json' \
+  -d '{"kind":"sync-rules","name":"生存服群聊","enabled":true,"detail":"{\"serverId\":\"<server-id>\",\"adapterId\":\"<adapter-id>\",\"groupId\":\"<group-id>\",\"direction\":\"both\",\"mcFormat\":\"[{server}] {player}: {content}\",\"socialFormat\":\"[{group}] {sender}: {content}\"}"}' \
+  "$BASE/api/v1/records"
+```
+
+`detail` 字段格式：
+
+| 字段 | 说明 |
+| --- | --- |
+| `serverId` | Minecraft `servers` 记录 ID |
+| `adapterId` | 社交适配器记录 ID |
+| `groupId` | 社交群 ID |
+| `direction` | `both`、`mc2social`（Minecraft 到社交平台）或 `social2mc`（社交平台到 Minecraft）；缺省按 `both` 处理 |
+| `mcFormat` | Minecraft 消息转出模板，支持 `{server}`、`{player}`、`{content}` |
+| `socialFormat` | 社交消息转入模板，支持 `{group}`、`{sender}`、`{content}` |
+
+命令类 Minecraft 聊天事件若标记 `use_command: true`，不会转发到社交平台。双向转发会抑制短时间内的自身回声；社交事件 ID 的去重状态在当前进程内保留，最长 10 分钟。转发依赖对应 Bridge 在线、同步规则启用以及社交群已启用；相关配置 CRUD 成功不等于消息已由真实 Minecraft 插件收发。
+
+## 5. Bridge v2 WebSocket 握手
+
+### 5.1 连接和 Hello
+
+插件连接到 `ws(s)://<core-host>:26991/bridge`。Core 接受 WebSocket 后，在 10 秒内等待识别帧，并先发送以下**未封装**的 Hello 帧：
+
+```json
+{
+  "op": 0,
+  "protocol_version": 2,
+  "auth_method": "hmac-sha256",
+  "version": "EasyBotCE Bridge/2",
+  "system": "Go",
+  "dotnet": "",
+  "session_id": "<本次连接 ID>",
+  "token": "<本次连接随机 nonce>",
+  "interval": 120
+}
+```
+
+这里 Hello 中的 `token` 是一次性 nonce，**不是服务器令牌**。服务器令牌只能在插件本地用于计算 HMAC，不应以明文放进识别帧。
+
+### 5.2 Identify 与 HMAC
+
+插件回复一条未封装的 Identify（`op: 1`）。`timestamp` 为 Unix 秒；`connection_id` 取 Hello 的 `session_id`；`server_id` 是上节创建的服务器记录 ID。HMAC 输入按 UTF-8 编码，字段之间使用单个换行，末尾没有换行：
+
+```text
+EasybotCE-bridge-v2\n<connection_id>\n<hello_nonce>\n<server_id>\n<timestamp>
+```
+
+计算 `HMAC-SHA256(key=服务器令牌, message=上述字节)`，将 32 字节摘要编码成 64 个小写十六进制字符作为 `proof`。Core 允许时间戳与服务端时间相差最多 120 秒。
+
+下面帧中的时间戳仅用于展示格式，实际调用必须替换为当前 Unix 秒；尖括号标记的值也都是占位符。
+
+```json
+{
+  "op": 1,
+  "protocol_version": 2,
+  "connection_id": "<Hello.session_id>",
+  "server_id": "<server-record-id>",
+  "timestamp": 1767225600,
+  "proof": "<64 位小写十六进制 HMAC-SHA256>",
+  "plugin_version": "1.2.3",
+  "server_description": "Paper 1.21.4",
+  "capabilities": ["SYNC_MESSAGE", "SEND_TO_CHAT"]
+}
+```
+
+算法伪代码：
+
+```text
+message = UTF8("EasybotCE-bridge-v2\n" + connection_id + "\n" + nonce + "\n" + server_id + "\n" + decimal(timestamp))
+proof = lowercase_hex(HMAC_SHA256(UTF8(server_token), message))
+```
+
+认证成功后 Core 返回 `op: 3` 的 IdentifySuccess，内含服务器名称和 `support_get_plugin_list: false`。此确认帧本身已经是带 `payload` 的 v2 envelope，也是 Core 方向的第一条已认证帧；客户端发送的 Identify 是握手阶段最后一条未封装帧。认证失败、服务器不存在/停用、令牌错误、时间戳过期或版本不符都会关闭连接。每条服务器记录同时只保留一个活动会话；新会话会取代旧会话。
+
+### 5.3 认证后的帧封装
+
+Identify 成功后的每一条 WebSocket JSON 消息都必须是 v2 envelope。服务端和客户端都使用如下字段：
+
+```json
+{
+  "protocol_version": 2,
+  "connection_id": "<本次 Hello.session_id>",
+  "server_id": "<server-record-id>",
+  "request_id": "<每帧唯一 ID>",
+  "timestamp": 1767225601,
+  "sequence": 1,
+  "type": "SYNC_MESSAGE",
+  "payload": {
+    "op": 4,
+    "callback_id": "<需要回调时填写>",
+    "exec_op": "SYNC_MESSAGE"
+  }
+}
+```
+
+要求：`protocol_version` 必须为 2；`connection_id` 和 `server_id` 必须与握手一致；每帧 `request_id` 非空且最长 128 字符；`timestamp` 使用 Unix 秒且在 ±120 秒内；插件到 Core 的 `sequence` 必须严格递增；`type` 和 `payload` 必须存在。建议每帧使用唯一 `request_id`。两端分别维护自己的出站序号；IdentifySuccess 是 Core 序号 1 的帧，插件的首个已认证帧也可从序号 1 开始。服务端单帧上限为 1 MiB。服务端出站帧的业务字段也会平铺在 envelope 顶层，并在 `payload` 中重复；客户端应按 `payload` 处理一次，避免重复分发。
+
+`op` 的数字值固定如下：
+
+| `op` | 方向 | 含义 |
+| ---: | --- | --- |
+| `0` | Core → 插件 | Hello（仅握手阶段，不封装） |
+| `1` | 插件 → Core | Identify（仅握手阶段，不封装） |
+| `2` | 双向 | Heartbeat（认证后需封装；Core 不另发 pong） |
+| `3` | Core → 插件 | IdentifySuccess（认证成功通知） |
+| `4` | 双向 | Packet，请求或事件，配合 `exec_op` |
+| `5` | 双向 | Callback，使用 `callback_id` 对应请求 |
+
+Core 在 Hello 中通告 `interval: 120` 秒。插件应保持连接并定期发心跳，建议不超过该间隔。Core 读超时约为 270 秒。连接意外关闭后，插件应退避重连并重新执行完整 HMAC 握手。
+
+## 6. Minecraft 插件到 Core 的操作
+
+以下业务对象放在 envelope 的 `payload` 中。普通事件使用 `op: 4`；需要 Core 回答的操作必须带唯一 `callback_id`，并用 `op: 5` 回包。
+
+### `SYNC_MESSAGE`：聊天
+
+```json
+{
+  "op": 4,
+  "exec_op": "SYNC_MESSAGE",
+  "callback_id": "event-1",
+  "player": {
+    "player_name": "Steve",
+    "player_uuid": "<Minecraft UUID>",
+    "ip": "",
+    "skin_url": "",
+    "bedrock": false,
+    "player_name_raw": "Steve"
+  },
+  "message": "大家好",
+  "use_command": false
+}
+```
+
+Core 清理换行/空字符并限制聊天内容长度；空消息丢弃。命令事件标记 `use_command: true` 时会阻止向社交平台转发。
+
+### `SYNC_ENTER_EXIT_MESSAGE`：玩家进退服
+
+```json
+{"op":4,"exec_op":"SYNC_ENTER_EXIT_MESSAGE","callback_id":"event-2","player":{"player_name":"Steve","player_uuid":"<UUID>"},"is_enter":true,"players":"Steve,Alex"}
+```
+
+`players` 可选；提供时用于设置当前在线人数。省略时 Core 按 `is_enter` 对人数加一或减一。
+
+### `SYNC_DEATH_MESSAGE`：死亡事件
+
+```json
+{"op":4,"exec_op":"SYNC_DEATH_MESSAGE","callback_id":"event-3","player":{"player_name":"Steve","player_uuid":"<UUID>"},"raw":"Steve fell from a high place","killer":""}
+```
+
+当前 Core 会接收并记录该事件；除非另有同步规则处理，不要据此推断死亡信息会发到社交群。
+
+### `SERVER_STATE_CHANGED`：在线玩家快照
+
+```json
+{"op":4,"exec_op":"SERVER_STATE_CHANGED","callback_id":"event-4","players":"Steve,Alex"}
+```
+
+`players` 是逗号分隔的在线玩家名列表；空字符串表示 0 人。Core 只用它更新 Bridge 在线人数。
+
+### `PLAYER_JOIN`：绑定准入回调
+
+玩家加入时发送 `PLAYER_JOIN`，Core 根据服务器 `detail.requireBinding` 及绑定数据库决定是否踢出。`callback_id` 必须保留在回包中：
+
+```json
+{"op":4,"exec_op":"PLAYER_JOIN","callback_id":"join-1","player":{"player_name":"Steve","player_uuid":"<UUID>"}}
+```
+
+Core 回应 `op: 5`：
+
+```json
+{"op":5,"callback_id":"join-1","kick":true,"kick_message":"请先完成账号绑定后再进入服务器。"}
+```
+
+仅当服务器配置要求绑定且玩家没有绑定时才应踢出。校验异常且配置要求绑定时也会拒绝加入；插件应按回调执行游戏内踢出，并在插件侧记录操作结果。
+
+### `START_BIND`：为玩家创建绑定码
+
+```json
+{"op":4,"exec_op":"START_BIND","callback_id":"bind-1","player_name":"Steve"}
+```
+
+Core 回 `op: 5`，`code` 是绑定码，`time` 是剩余有效时间的 Go duration 字符串（例如 `5m0s`）：
+
+```json
+{"op":5,"callback_id":"bind-1","exec_op":"START_BIND","code":"AB12CD","time":"5m0s"}
+```
+
+此操作目前按玩家名创建挑战（没有传 UUID）。玩家仍需在允许的社交群按 `绑定 <验证码>` 完成确认。
+
+### `GET_SOCIAL_ACCOUNT`：查询已绑定社交账号
+
+```json
+{"op":4,"exec_op":"GET_SOCIAL_ACCOUNT","callback_id":"account-1","player_name":"Steve"}
+```
+
+Core 回 `platform`、`name`、`uuid` 与 ISO-8601 `time`；未找到绑定时这些字段为空字符串：
+
+```json
+{"op":5,"callback_id":"account-1","exec_op":"GET_SOCIAL_ACCOUNT","time":"2026-01-01T00:00:00Z","platform":"qqbot","name":"Alice","uuid":"<社交平台账号 ID>"}
+```
+
+## 7. Core 到 Minecraft 插件的操作
+
+### `SEND_TO_CHAT`：向游戏广播聊天
+
+社交群消息满足启用的 `sync-rules` 后，Core 会发出此业务包：
+
+```json
+{"op":4,"callback_id":"<correlation-id>","exec_op":"SEND_TO_CHAT","text":"[群聊] Alice: 大家好"}
+```
+
+插件负责在游戏中广播 `text`。该包没有应用层送达确认；HTTP `sent:true` 也只代表 Core 已将帧写入 WebSocket，不代表游戏客户端确实显示了消息。
+
+### `RUN_COMMAND`：请求执行 Minecraft 命令
+
+Core Bridge 运行时包含 `RUN_COMMAND` 能力，包字段为 `player_name`、`command`、`enable_papi`；空 `player_name` 表示控制台执行。插件应返回 `op:5` 和相同 `callback_id`。但当前管理 HTTP API **没有公开触发该调用的路由**，也没有命令白名单或独立沙箱；不要为不受信任调用者开放任意命令执行。收到插件回执只表示插件回了调，不证明命令效果成功。
+
+## 8. Bridge 状态、测试发送与令牌轮换 API
+
+这些路径均要求管理 cookie：
+
+```sh
+# 所有服务器的实时连接状态
+curl -b cookies.txt "$BASE/api/v1/bridge/status"
+
+# 单个服务器状态
+curl -b cookies.txt "$BASE/api/v1/bridge/<server-id>/status"
+
+# 向已连接服务器广播一条测试消息
+curl -b cookies.txt -H 'Content-Type: application/json' \
+  -d '{"text":"EasybotCE Bridge 连通性测试"}' \
+  "$BASE/api/v1/bridge/<server-id>/send"
+```
+
+状态数组元素字段包括 `serverId`、`serverName`、`state`（`online` / `offline`）、`protocolVersion`、`onlinePlayers`，以及可选 `pluginVersion`、`serverDescription`、`connectionId`、`capabilities`、`remoteAddr`、`connectedAt`、`lastSeenAt`、`lastError`。状态来自当前进程的真实已认证连接；配置记录的 `enabled` 不代表在线。无运行时返回 `503`，未知记录返回 `404`。
+
+发送成功响应为 `200 {"sent":true}`；文本必须是 1–2000 字节，服务器离线返回 `503`，参数无效返回 `400`。该成功结果只是 WebSocket 写入成功，并无游戏端 ACK。令牌轮换见第 3 节。
+
+## 9. 绑定管理 HTTP API
+
+下列接口都要求管理 cookie。挑战默认有效 300 秒、最多尝试 5 次；验证码成功消费一次。可选 `groupId` 将挑战限制到指定群。
+
+```sh
+curl -b cookies.txt -H 'Content-Type: application/json' \
+  -d '{"playerUuid":"<Minecraft UUID>","serverId":"<server-id>","groupId":"<group-id>","lifetimeSeconds":300,"maxAttempts":5}' \
+  "$BASE/api/v1/bindings/challenges"
+```
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `POST /api/v1/bindings/challenges` | 管理员创建绑定挑战 |
+| `POST /api/v1/bindings/confirm` | 管理员以 `code`、`platformType`、`accountId`、`displayName`、`groupId` 确认挑战 |
+| `GET /api/v1/bindings` | 列出绑定 |
+| `DELETE /api/v1/bindings/{id}` | 删除绑定 |
+| `GET /api/v1/bindings/audit?limit=100` | 查询绑定审计；默认/上限由服务端约束 |
+
+自动群消息确认格式为 `绑定 <验证码>`。此绑定流程已有 Core 侧处理器，但是否能由指定 Minecraft 插件发起 `START_BIND`、消费 `PLAYER_JOIN` 回调，仍需该插件实际协议互通验证。
+
+## 10. HTTP API 路由索引
+
+除第 2 节列出的公开身份/健康检查路径外，下表接口均需管理 cookie。`{id}` 为 URL 路径参数。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `GET /api/v1/health` | 健康检查（公开） |
+| `GET /api/v1/setup/status` | 初始化状态（公开） |
+| `GET /api/v1/auth/session` | 当前会话状态（公开） |
+| `POST /api/v1/auth/login`、`POST /api/v1/auth/logout` | 登录 / 退出 |
+| `GET /api/v1/app/info`、`GET /api/v1/dashboard/data` | 应用信息 / 首页统计 |
+| `GET /api/v1/records?kind={kind}` | 列出指定 kind 的配置记录 |
+| `POST /api/v1/records`、`PUT /api/v1/records/{kind}/{id}`、`DELETE /api/v1/records/{kind}/{id}` | 通用记录增改删；适配器需使用专用接口，群记录不支持手工 CRUD |
+| `GET /api/v1/adapter/types`、`GET /api/v1/adapter/list` | 适配器类型 / 配置列表 |
+| `POST /api/v1/adapter/create`、`PUT /api/v1/adapter/{id}`、`DELETE /api/v1/adapter/{id}` | 创建、更新、删除适配器 |
+| `PUT /api/v1/adapter/{id}/enabled` | 设置适配器启用状态，body 为 `{"enabled":true}` |
+| `POST /api/v1/adapter/{id}/start`、`stop`、`restart`、`test` | 适配器运行控制与连通测试 |
+| `GET /api/v1/adapter/{id}/status`、`capabilities`、`groups` | 适配器状态、能力和群列表 |
+| `POST /api/v1/adapter/{id}/send` | 发社交消息，body 字段 `messageType`、`peerId`、`message`，可选 `messageId` |
+| `GET /api/v1/social/groups?adapterId={id}` | 发现并列出已观测群/频道 |
+| `PUT /api/v1/social/groups/{id}/{peerType}/{peerId}` | 修改会话启用和命令范围 |
+| `GET /api/v1/bridge/status`、`GET /api/v1/bridge/{id}/status`、`POST /api/v1/bridge/{id}/send` | Bridge 状态及测试广播 |
+| `POST /api/v1/servers/{id}/token` | 轮换 Minecraft Bridge token |
+| `/api/v1/bindings/*` | 绑定管理，详见第 9 节 |
+| `POST /api/v1/commands/validate`、`simulate`、`diagnose`、`POST /api/v1/commands/{id}/simulate`、`GET /api/v1/commands/audit` | 命令配置校验、模拟诊断与审计；模拟不会实际执行 |
+| `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置 |
+| `POST /callbacks/qq/{id}` | QQ 官方 Bot 平台回调；使用平台 Ed25519 验签，不使用管理 cookie，也不是 Minecraft 插件 API |
+
+错误通常返回 JSON `{"message":"..."}`；通用参数校验可能返回 `{"code":"validation_error","message":"..."}`。常见 HTTP 状态：`400` 请求/配置错误、`401` 未登录或登录失败、`404` 记录不存在、`409` 记录依赖冲突、`429` 频率限制、`503` 运行时不可用或目标离线。具体路由还可能返回适配器平台错误字段 `code` 和 `retryable`。
+
+## 11. 当前实现边界与验证状态
+
+- 已实现：Core 的 Bridge v2 WebSocket 服务端、HMAC 挑战认证、封装帧校验、聊天/进退服/死亡/在线人数接收、`SEND_TO_CHAT`、`RUN_COMMAND` 回调等待、绑定相关操作、状态查询和消息同步规则。
+- 未实现：Minecraft 插件本体不在此仓库；`REPORT_PLAYER` 当前无处理分支，`GET_SERVER_INFO` 当前无 Core 出站调用，插件列表能力明确返回 false。不要仅凭协议常量推断这些操作已可用。
+- 已有自动化验证：`go test ./internal/bridge` 覆盖握手、错误鉴权/重放、连接生命周期、部分双向转发、状态与绑定回调。测试使用本地 WebSocket 客户端/替身。
+- 尚未由此文档或自动化测试证明：指定 Minecraft 插件成功加载、真实游戏内聊天双向收发、Paper/Spigot/Folia 兼容、公网 WSS、真实命令执行效果及插件侧权限行为。部署后应先用测试服验证，并把 `online` 状态、游戏内消息和服务器日志作为端到端证据。
+
+## 12. 实现位置
+
+- Bridge 协议与处理：`internal/bridge/protocol.go`、`internal/bridge/security.go`、`internal/bridge/server.go`
+- Minecraft/社交同步：`internal/bridge/router.go`
+- 管理 API 路由：`internal/api/routes.go`
+- Bridge 管理 HTTP API：`internal/api/bridge_handlers.go`
+- 管理认证：`internal/api/auth.go`
+- Bridge 与管理服务配置/监听：`internal/config/settings.go`、`internal/bootstrap/run.go`

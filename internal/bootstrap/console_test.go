@@ -67,6 +67,20 @@ func TestConsoleModuleLabels(t *testing.T) {
 	}
 }
 
+func TestConsoleShowsEventDiagnosticFieldsWithoutBody(t *testing.T) {
+	output := captureConsole(t, func() {
+		consoleLogger().With("module", "adapter", "adapter", "test-adapter").Info("收到 QQ 平台事件", "event", "GROUP_MESSAGE_CREATE", "transport", "gateway", "activation", true, "content", "private-body")
+	})
+	for _, want := range []string{`event="GROUP_MESSAGE_CREATE"`, `adapter="test-adapter"`, `transport="gateway"`, `activation="true"`} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("missing %s: %s", want, output)
+		}
+	}
+	if strings.Contains(output, "private-body") {
+		t.Fatal(output)
+	}
+}
+
 func TestStartupURLsAndOneTimePassword(t *testing.T) {
 	tests := []struct {
 		address, want string

@@ -55,7 +55,8 @@ func TestWebhookToPersistentCommandReplyAndAdminSimulation(t *testing.T) {
 	handlers.SetSocialPipeline(events.NewSocialPipeline(db), nil)
 	handlers.SetSocialProcessor(func(e types.Event) error { return commands.Handle(ctx, e) })
 	manager.SetProcessor(handlers.ProcessSocialEvent)
-	config, _ := json.Marshal(map[string]any{"AppID": "app", "AppSecret": "secret", "Mode": "webhook", "APIBase": platform.URL, "TokenURL": platform.URL + "/token"})
+	handlers.Connect(manager, nil)
+	config, _ := json.Marshal(map[string]any{"AppID": "app", "BotOpenID": "896A8B072B0CBB44EDB4DA5F0EDCF6B6", "AppSecret": "secret", "Mode": "webhook", "APIBase": platform.URL, "TokenURL": platform.URL + "/token"})
 	adapter, err := application.NewAdapters(db, manager, logger).Create(ctx, "QQBot", "测试回调", string(config))
 	if err != nil {
 		t.Fatal(err)
@@ -115,10 +116,42 @@ func TestWebhookToPersistentCommandReplyAndAdminSimulation(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err = db.SaveSocialGroup(ctx, model.SocialGroup{AdapterID: adapter.ID, PeerType: "group", PeerID: "g", Name: "测试群", Enabled: true, CommandsEnabled: true}); err != nil {
-		t.Fatal(err)
+	activation := `{"op":0,"t":"GROUP_MESSAGE_CREATE","d":{"id":"activate","content":"<@896A8B072B0CBB44EDB4DA5F0EDCF6B6> 启用","group_openid":"g","author":{"id":"u"}}}`
+	for _, rejected := range []string{
+		`{"op":0,"t":"GROUP_MESSAGE_CREATE","d":{"id":"plain-activate","content":"启用","group_openid":"g","author":{"id":"u"}}}`,
+		`{"op":0,"t":"GROUP_MESSAGE_CREATE","d":{"id":"other-activate","content":"<@anotherMember> 启用","group_openid":"g","author":{"id":"u"}}}`,
+	} {
+		if w := request(callback, rejected, false); w.Code != 200 {
+			t.Fatal(w.Code, w.Body)
+		}
 	}
-	event = strings.Replace(event, "m1", "m2", 1)
+	select {
+	case message := <-sent:
+		t.Fatal("unverified mention caused reply", message)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if g, err := db.SocialGroup(ctx, adapter.ID, "group", "g"); err != nil || g.Enabled {
+		t.Fatal("unverified mention enabled group", g, err)
+	}
+	if w := request(callback, activation, false); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	select {
+	case message := <-sent:
+		if message["msg_id"] != "activate" || message["content"] != "已在本群启用机器人及群命令。" {
+			t.Fatal(message)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("activation confirmation not received")
+	}
+	g, err := db.SocialGroup(ctx, adapter.ID, "group", "g")
+	if err != nil || !g.Enabled || !g.CommandsEnabled {
+		t.Fatalf("activation not persisted: %+v %v", g, err)
+	}
+	if w := request(callback, activation, false); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	event = `{"op":0,"t":"GROUP_MESSAGE_CREATE","d":{"id":"m2","content":"<@896A8B072B0CBB44EDB4DA5F0EDCF6B6> /hi","group_openid":"g","author":{"member_openid":"u"}}}`
 	if w := request(callback, event, false); w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
 	}

@@ -110,6 +110,9 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM social_inbox WHERE adapter_id=?`), id); err != nil {
 			return err
 		}
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM social_group_activations WHERE adapter_id=?`), id); err != nil {
+			return err
+		}
 		return tx.Commit()
 	}
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind=? AND id=?`), kind, id)

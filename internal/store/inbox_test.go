@@ -53,7 +53,7 @@ func TestSocialMigrationCanResumeAfterDDL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.db.Exec(`DELETE FROM schema_migrations WHERE version=10`); err != nil {
+	if _, err = db.db.Exec(`DELETE FROM schema_migrations WHERE version>=10`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -63,7 +63,7 @@ func TestSocialMigrationCanResumeAfterDDL(t *testing.T) {
 	}
 	defer db.Close()
 	var version int
-	if err = db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 10 {
+	if err = db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 11 {
 		t.Fatal(version, err)
 	}
 }

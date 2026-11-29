@@ -34,24 +34,26 @@ type Status struct {
 }
 
 type Event struct {
-	Platform      string          `json:"platform"`
-	AdapterID     string          `json:"adapterId"`
-	SenderRole    string          `json:"senderRole"`
-	IsBot         bool            `json:"isBot"`
-	ID            string          `json:"id"`
-	Type          string          `json:"type"`
-	SubType       string          `json:"subType,omitempty"`
-	MetaEventType string          `json:"metaEventType,omitempty"`
-	NoticeType    string          `json:"noticeType,omitempty"`
-	MessageID     string          `json:"messageId,omitempty"`
-	MessageType   string          `json:"messageType,omitempty"`
-	SelfID        string          `json:"selfId,omitempty"`
-	PeerID        string          `json:"peerId,omitempty"`
-	SenderID      string          `json:"senderId,omitempty"`
-	SenderName    string          `json:"senderName,omitempty"`
-	Content       string          `json:"content,omitempty"`
-	OccurredAt    time.Time       `json:"occurredAt"`
-	Raw           json.RawMessage `json:"raw,omitempty"`
+	OriginalContent string          `json:"originalContent,omitempty"`
+	Mentioned       bool            `json:"mentioned,omitempty"`
+	Platform        string          `json:"platform"`
+	AdapterID       string          `json:"adapterId"`
+	SenderRole      string          `json:"senderRole"`
+	IsBot           bool            `json:"isBot"`
+	ID              string          `json:"id"`
+	Type            string          `json:"type"`
+	SubType         string          `json:"subType,omitempty"`
+	MetaEventType   string          `json:"metaEventType,omitempty"`
+	NoticeType      string          `json:"noticeType,omitempty"`
+	MessageID       string          `json:"messageId,omitempty"`
+	MessageType     string          `json:"messageType,omitempty"`
+	SelfID          string          `json:"selfId,omitempty"`
+	PeerID          string          `json:"peerId,omitempty"`
+	SenderID        string          `json:"senderId,omitempty"`
+	SenderName      string          `json:"senderName,omitempty"`
+	Content         string          `json:"content,omitempty"`
+	OccurredAt      time.Time       `json:"occurredAt"`
+	Raw             json.RawMessage `json:"raw,omitempty"`
 }
 
 type APIError struct {
