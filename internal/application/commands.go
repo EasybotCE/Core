@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"easybot/internal/adapter/types"
-	"easybot/internal/command"
 	"easybot/internal/model"
 	"encoding/hex"
 	"encoding/json"
@@ -97,6 +96,9 @@ func ValidateCommandRecord(item Record) error {
 	if item.Kind != "commands" {
 		return nil
 	}
+	if IsPreviewCommandConfig(item.Detail) {
+		return bad("旧版预览配置不参与运行，请按文本命令格式重新配置")
+	}
 	var c TextCommand
 	if json.Unmarshal([]byte(item.Detail), &c) != nil {
 		return bad("命令配置必须为 JSON")
@@ -158,7 +160,7 @@ func inScope(values []string, value string) bool { return len(values) == 0 || in
 func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (CommandDecision, TextCommand) {
 	d := CommandDecision{CommandID: item.ID, Reason: "no_match", Args: []string{}}
 	var c TextCommand
-	if command.IsVersionedCommandConfig(item.Detail) || ValidateCommandRecord(item) != nil || json.Unmarshal([]byte(item.Detail), &c) != nil {
+	if ValidateCommandRecord(item) != nil || json.Unmarshal([]byte(item.Detail), &c) != nil {
 		d.Reason = "invalid_config"
 		return d, c
 	}
@@ -246,6 +248,9 @@ func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (Com
 	return d, c
 }
 func (s *Commands) Simulate(ctx context.Context, id string, e types.Event) (CommandDecision, error) {
+	if err := ValidateSimulationEvent(e); err != nil {
+		return CommandDecision{}, err
+	}
 	item, err := s.repository.Get(ctx, "commands", id)
 	if err != nil {
 		return CommandDecision{}, err

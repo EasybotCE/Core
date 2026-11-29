@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"easybot/internal/model"
 	"easybot/internal/store"
 
 	"github.com/google/uuid"
@@ -55,6 +56,13 @@ func newTestStack(t *testing.T) (*store.Store, *Manager, *Router, *captureSocial
 	}
 	t.Cleanup(func() { db.Close() })
 	ctx := context.Background()
+	adapter, err := db.Save(ctx, store.Record{Kind: "adapters", Name: "测试适配器", Detail: `{}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SaveSocialGroup(ctx, model.SocialGroup{AdapterID: adapter.ID, PeerType: "group", PeerID: "999", Name: "测试群", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
 	server, err := db.Save(ctx, store.Record{Kind: "servers", Name: "生存服", Detail: `{"token":"` + testToken + `","port":25565}`, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +70,7 @@ func newTestStack(t *testing.T) (*store.Store, *Manager, *Router, *captureSocial
 	rule, err := db.Save(ctx, store.Record{
 		Kind:    "sync-rules",
 		Name:    "官方群 <-> 生存服",
-		Detail:  `{"serverId":"` + server.ID + `","adapterId":"adapter-1","groupId":"999","direction":"both"}`,
+		Detail:  `{"serverId":"` + server.ID + `","adapterId":"` + adapter.ID + `","groupId":"999","direction":"both"}`,
 		Enabled: true,
 	})
 	if err != nil {
@@ -148,7 +156,7 @@ func TestPluginHandshakeAndChatForwardingToSocial(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if call, ok := social.last(); ok {
-			if call.adapterID != "adapter-1" || call.peerID != "999" || call.message != "group" {
+			if call.adapterID != adapterOf(t, manager) || call.peerID != "999" || call.message != "group" {
 				t.Fatalf("wrong routing target: %#v", call)
 			}
 			if call.text != "[生存服] Steve: 大家好" {
@@ -173,8 +181,8 @@ func TestMinecraftCommandsAreNotForwardedToSocial(t *testing.T) {
 func TestSocialEventReplayIsDeliveredOnlyOnce(t *testing.T) {
 	_, manager, router, _, _, _ := newTestStack(t)
 	conn := dialPlugin(t, manager, testToken)
-	router.OnSocialEvent("event-1", "adapter-1", "999", "Alice", "repeat")
-	router.OnSocialEvent("event-1", "adapter-1", "999", "Alice", "repeat")
+	router.OnSocialEvent("event-1", adapterOf(t, manager), "999", "Alice", "repeat")
+	router.OnSocialEvent("event-1", adapterOf(t, manager), "999", "Alice", "repeat")
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	var packet map[string]any
 	if err := conn.ReadJSON(&packet); err != nil || packet["exec_op"] != ExecSendToChat {
@@ -190,7 +198,7 @@ func TestSocialMessageReachesMinecraftAndDoesNotEcho(t *testing.T) {
 	_, manager, router, social, _, _ := newTestStack(t)
 	conn := dialPlugin(t, manager, testToken)
 
-	router.OnSocialMessage("adapter-1", "999", "Alice", "群里的消息")
+	router.OnSocialMessage(adapterOf(t, manager), "999", "Alice", "群里的消息")
 
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	var packet map[string]any

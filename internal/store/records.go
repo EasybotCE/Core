@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"easybot/internal/command"
 
 	"database/sql"
 	"easybot/internal/model"
@@ -49,11 +48,6 @@ func (s *Store) List(ctx context.Context, kind string) ([]Record, error) {
 }
 
 func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
-	if item.Kind == "commands" && command.IsVersionedCommandConfig(item.Detail) {
-		if _, err := command.ValidateCommandConfig(item.Detail); err != nil {
-			return item, err
-		}
-	}
 	if !Kinds[item.Kind] {
 		return item, errors.New("unsupported record kind")
 	}
@@ -83,6 +77,16 @@ func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
 }
 
 func (s *Store) Delete(ctx context.Context, kind, id string) error {
+	if kind == "commands" {
+		groups, err := s.commandReferences(ctx, id)
+		if err != nil {
+			return err
+		}
+		if len(groups) > 0 {
+			g := groups[0]
+			return &model.RecordDependencyError{ID: g.AdapterID + "/" + g.PeerType + "/" + g.PeerID, Kind: "social-groups", Name: g.Name}
+		}
+	}
 	if kind == "adapters" {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {

@@ -2,7 +2,6 @@ package application
 
 import (
 	"context"
-	"easybot/internal/command"
 	"easybot/internal/model"
 )
 
@@ -26,9 +25,22 @@ func (e *ValidationError) Is(target error) bool {
 	return ok && e.Message == other.Message
 }
 
-type Records struct{ repository RecordRepository }
+type ServerDisconnector interface {
+	DisconnectServer(string)
+}
 
-func NewRecords(repository RecordRepository) *Records { return &Records{repository: repository} }
+type Records struct {
+	repository RecordRepository
+	bridges    ServerDisconnector
+}
+
+func NewRecords(repository RecordRepository, bridges ...ServerDisconnector) *Records {
+	s := &Records{repository: repository}
+	if len(bridges) > 0 {
+		s.bridges = bridges[0]
+	}
+	return s
+}
 
 // 群组只能从平台获取；保留数据库 kind 以兼容已有数据。
 func recordKindAvailable(kind string) bool { return kind != "groups" && model.Kinds[kind] }
@@ -50,7 +62,7 @@ func (s *Records) List(ctx context.Context, kind string) ([]Record, error) {
 }
 
 func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
-	if err := validateEditableCommandRecord(item); err != nil {
+	if err := ValidateCommandRecord(item); err != nil {
 		return Record{}, err
 	}
 	if err := s.validateCommandIdentity(ctx, item); err != nil {
@@ -74,7 +86,7 @@ func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
 }
 
 func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
-	if err := validateEditableCommandRecord(item); err != nil {
+	if err := ValidateCommandRecord(item); err != nil {
 		return Record{}, err
 	}
 	if err := s.validateCommandIdentity(ctx, item); err != nil {
@@ -83,18 +95,29 @@ func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
 	if !recordKindAvailable(item.Kind) {
 		return Record{}, unavailableRecordKind()
 	}
-	if item.Kind == "servers" && serverToken(item.Detail) == "" {
-		if existing, err := s.repository.Get(ctx, "servers", item.ID); err == nil {
-			if token := serverToken(existing.Detail); token != "" {
-				if detail, err := setServerToken(item.Detail, token); err == nil {
-					item.Detail = detail
-				}
-			}
+	revoke := false
+	if item.Kind == "servers" {
+		existing, err := s.repository.Get(ctx, "servers", item.ID)
+		if err != nil {
+			return Record{}, err
 		}
+		token := serverToken(item.Detail)
+		if token == "" {
+			token = serverToken(existing.Detail)
+		}
+		detail, err := setServerToken(item.Detail, token)
+		if err != nil {
+			return Record{}, &ValidationError{Message: "server config must be valid JSON"}
+		}
+		item.Detail = detail
+		revoke = !item.Enabled || token != serverToken(existing.Detail)
 	}
 	item, err := s.repository.Save(ctx, item)
 	if err != nil {
 		return Record{}, err
+	}
+	if revoke && s.bridges != nil {
+		s.bridges.DisconnectServer(item.ID)
 	}
 	return publicRecord(item), nil
 }
@@ -103,7 +126,13 @@ func (s *Records) Delete(ctx context.Context, kind, id string) error {
 	if !recordKindAvailable(kind) {
 		return unavailableRecordKind()
 	}
-	return s.repository.Delete(ctx, kind, id)
+	if err := s.repository.Delete(ctx, kind, id); err != nil {
+		return err
+	}
+	if kind == "servers" && s.bridges != nil {
+		s.bridges.DisconnectServer(id)
+	}
+	return nil
 }
 
 func unavailableRecordKind() error {
@@ -114,13 +143,4 @@ func publicRecord(item Record) Record {
 		return publicAdapterRecord(item)
 	}
 	return item
-}
-
-// Versioned preview configurations are saved independently from live text commands.
-func validateEditableCommandRecord(item Record) error {
-	if item.Kind == "commands" && command.IsVersionedCommandConfig(item.Detail) {
-		_, err := command.ValidateCommandConfig(item.Detail)
-		return err
-	}
-	return ValidateCommandRecord(item)
 }

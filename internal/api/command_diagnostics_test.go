@@ -2,8 +2,11 @@ package api
 
 import (
 	"context"
-	"database/sql"
-	"easybot/internal/command"
+	"easybot/internal/adapter/types"
+	"easybot/internal/application"
+	"easybot/internal/model"
+	"easybot/internal/runtime"
+	"easybot/internal/store"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -11,93 +14,147 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"easybot/internal/runtime"
-	"easybot/internal/store"
 )
 
-func TestCommandDiagnostics(t *testing.T) {
-	path := t.TempDir() + "/diagnose.db"
-	db, err := store.Open(path)
+func TestDiagnosticsUseRuntimeContractAndNeverExecute(t *testing.T) {
+	db, err := store.Open(t.TempDir() + "/diagnostics.db")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	createTestSession(t, db)
+	ctx := context.Background()
 	handler := New(db, slog.New(slog.NewTextHandler(io.Discard, nil)), runtime.NewLogs(100, nil))
-	invoke := func(body string, auth bool) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("POST", "/api/v1/commands/diagnose", strings.NewReader(body))
+	invoke := func(path string, body any, auth bool) *httptest.ResponseRecorder {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", path, strings.NewReader(string(raw)))
 		if auth {
 			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 		}
-		res := httptest.NewRecorder()
-		handler.ServeHTTP(res, req)
-		return res
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
 	}
-	if res := invoke(`{}`, false); res.Code != 401 {
-		t.Fatal("unprotected diagnostic")
+	detail := `{"keyword":"hi","aliases":["hello"],"prefix":"/","match":"exact","reply":"你好 {sender} {arg1}","permission":"all","minArgs":1,"maxArgs":1,"perMinute":30}`
+	records := application.NewRecords(db)
+	item, err := records.Create(ctx, model.Record{Kind: "commands", Name: "runtime", Detail: detail, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
 	}
-	request := `{"message":"/help","context":{"userId":"u","role":"admin","verified":false}}`
-	if res := invoke(request, true); res.Code != 200 || !strings.Contains(res.Body.String(), `"items":[]`) {
-		t.Fatal("empty diagnostic", res.Body.String())
+	if _, err = records.Create(ctx, model.Record{Kind: "commands", Name: "second", Detail: detail, Enabled: true}); err != nil {
+		t.Fatal(err)
 	}
+	if _, err = db.Save(ctx, model.Record{Kind: "commands", Name: "legacy", Detail: `{"schemaVersion":1}`, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	event := types.Event{Type: "message", AdapterID: "a", Platform: "qq", MessageType: "private", PeerID: "p", SenderID: "u", SenderName: "测试", Content: "/hello 世界"}
+	request := map[string]any{"event": event}
+	for _, path := range []string{"/api/v1/commands/diagnose", "/api/v1/commands/simulate", "/api/v1/commands/validate"} {
+		if w := invoke(path, request, false); w.Code != 401 {
+			t.Fatalf("unprotected %s: %d", path, w.Code)
+		}
+	}
+	w := invoke("/api/v1/commands/diagnose", request, true)
+	var report application.CommandDiagnostics
+	if err = json.Unmarshal(w.Body.Bytes(), &report); err != nil || w.Code != 200 || report.Invalid != 0 || report.Unsupported != 1 || report.Matched != 2 || !report.Conflict || report.Executed || report.FirstMatchID == "" {
+		t.Fatalf("%d %s %v", w.Code, w.Body.String(), err)
+	}
+	for _, entry := range report.Items {
+		d, err := application.NewCommands(db, nil, nil).Simulate(ctx, entry.ID, event)
+		if err != nil || entry.Result == nil || d.Reply != entry.Result.Reply || d.Reason != entry.Result.Reason {
+			t.Fatal("diagnostic diverges from runtime", d, entry, err)
+		}
+	}
+	draft := map[string]any{"detail": detail, "enabled": true, "event": event}
+	w = invoke("/api/v1/commands/simulate", draft, true)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"reply":"你好 测试 世界"`) || !strings.Contains(w.Body.String(), `"executed":false`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	draft["id"] = item.ID
+	if w = invoke("/api/v1/commands/simulate", draft, true); w.Code != 400 {
+		t.Fatal("draft override accepted")
+	}
+	delete(draft, "detail")
+	delete(draft, "enabled")
+	if w = invoke("/api/v1/commands/simulate", draft, true); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if w = invoke("/api/v1/commands/validate", map[string]any{"detail": detail}, true); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if w = invoke("/api/v1/commands/validate", map[string]any{"detail": `{"schemaVersion":1}`}, true); w.Code != 400 {
+		t.Fatal("duplicate contract accepted")
+	}
+	if w = invoke("/api/v1/commands/diagnose", map[string]any{"message": "/hello 世界"}, true); w.Code != 400 {
+		t.Fatal("legacy request silently accepted")
+	}
+	event.Content = strings.Repeat("x", 8193)
+	if w = invoke("/api/v1/commands/diagnose", map[string]any{"event": event}, true); w.Code != 400 {
+		t.Fatal("oversized event accepted")
+	}
+	stored, err := db.Get(ctx, "commands", item.ID)
+	if err != nil || stored.Detail != item.Detail || !stored.UpdatedAt.Equal(item.UpdatedAt) {
+		t.Fatal("simulation changed configuration")
+	}
+	audits, err := db.CommandAudits(ctx)
+	if err != nil || len(audits) != 0 {
+		t.Fatal("simulation wrote audit", audits, err)
+	}
+}
+
+func TestDeleteReferencedCommandReturnsConflictAndGroupCanBeDisabled(t *testing.T) {
+	db, err := store.Open(t.TempDir() + "/references.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	createTestSession(t, db)
 	ctx := context.Background()
-	for _, permission := range []string{"all", "admin", "owner"} {
-		config := command.DefaultCommandConfig()
-		config.Permission = permission
-		raw, _ := json.Marshal(config)
-		_, err := db.Save(ctx, store.Record{Kind: "commands", Name: permission, Detail: string(raw), Enabled: true})
-		if err != nil {
-			t.Fatal(err)
-		}
+	a, err := db.Save(ctx, model.Record{Kind: "adapters", Name: "adapter", Detail: "{}"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	config, _ := json.Marshal(command.DefaultCommandConfig())
-	for _, name := range []string{"disabled", "legacy"} {
-		item, err := db.Save(ctx, store.Record{Kind: "commands", Name: name, Detail: string(config), Enabled: name != "disabled"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if name == "legacy" {
-			// An existing unversioned configuration must be isolated as an error.
-			item.Detail = "{}"
-			// Create the legacy fixture via the same pre-contract DB fixture helper below.
-			fixture, err := sql.Open("sqlite", path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = fixture.Exec(`UPDATE records SET detail=? WHERE id=?`, item.Detail, item.ID)
-			fixture.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
+	c, err := application.NewRecords(db).Create(ctx, model.Record{Kind: "commands", Name: "command", Detail: `{"keyword":"hi","match":"exact","reply":"ok","permission":"all","perMinute":30}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
 	}
-	before, _ := db.List(ctx, "commands")
-	res := invoke(request, true)
-	var report struct {
-		Matched, Allowed, Invalid, Disabled int
-		Conflict, Executed, Simulated       bool
-		Items                               []struct{ ID, Error string }
+	g := model.SocialGroup{AdapterID: a.ID, PeerType: "group", PeerID: "g", Name: "引用群", Enabled: true, CommandsEnabled: true, AllowedCommands: []string{c.ID}}
+	if _, err = db.SaveSocialGroup(ctx, g); err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(res.Body.Bytes(), &report); err != nil || res.Code != 200 || report.Matched != 3 || report.Allowed != 1 || report.Invalid != 1 || report.Disabled != 1 || !report.Conflict || report.Executed || !report.Simulated {
-		t.Fatal(res.Code, res.Body.String(), err)
+	req := httptest.NewRequest("DELETE", "/api/v1/records/commands/"+c.ID, nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
+	w := httptest.NewRecorder()
+	New(db, slog.New(slog.NewTextHandler(io.Discard, nil)), runtime.NewLogs(100, nil)).ServeHTTP(w, req)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "引用群") {
+		t.Fatal(w.Code, w.Body.String())
 	}
-	for i := 1; i < len(report.Items); i++ {
-		if report.Items[i-1].ID >= report.Items[i].ID {
-			t.Fatal("unstable ordering")
-		}
+	if _, err = db.Get(ctx, "commands", c.ID); err != nil {
+		t.Fatal("referenced command deleted")
 	}
-	after, _ := db.List(ctx, "commands")
-	a, _ := json.Marshal(before)
-	b, _ := json.Marshal(after)
-	if string(a) != string(b) {
-		t.Fatal("diagnostic changed records")
+	// Existing orphaned data can still be turned off without silently clearing scope.
+	g.AllowedCommands = []string{"already-deleted"}
+	if _, err = db.SaveSocialGroup(ctx, g); err != nil {
+		t.Fatal(err)
 	}
-	if res := invoke(`{"message":"/unknown"}`, true); res.Code != 200 || !strings.Contains(res.Body.String(), `"conflict":false`) {
-		t.Fatal("non-match conflict")
+	g.Enabled = false
+	got, err := application.NewSocialGroups(db, db, nil).Save(ctx, g)
+	if err != nil || got.Enabled || len(got.AllowedCommands) != 1 {
+		t.Fatal(got, err)
 	}
-	oversized, _ := json.Marshal(map[string]string{"message": strings.Repeat("x", 8193)})
-	if res := invoke(string(oversized), true); res.Code != 400 {
-		t.Fatal("oversized message accepted")
+	g.Enabled = true
+	if _, err = application.NewSocialGroups(db, db, nil).Save(ctx, g); err == nil {
+		t.Fatal("orphan scope enabled")
+	}
+	g.Enabled = false
+	g.AllowedCommands = []string{}
+	if _, err = db.SaveSocialGroup(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if err = application.NewRecords(db).Delete(ctx, "commands", c.ID); err != nil {
+		t.Fatal(err)
 	}
 }

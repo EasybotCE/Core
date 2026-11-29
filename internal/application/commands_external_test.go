@@ -4,7 +4,6 @@ import (
 	"context"
 	"easybot/internal/adapter/types"
 	"easybot/internal/application"
-	"easybot/internal/command"
 	"easybot/internal/model"
 	"easybot/internal/store"
 	"encoding/json"
@@ -226,7 +225,7 @@ func TestInvalidCommandCannotBeSaved(t *testing.T) {
 	}
 }
 
-func TestVersionedPreviewCoexistsWithRuntimeCommands(t *testing.T) {
+func TestLegacyPreviewIsPreservedButCannotRunOrBeCreated(t *testing.T) {
 	db, service, sender, runtimeItem, event := fixture(t)
 	ctx := context.Background()
 	records := application.NewRecords(db)
@@ -235,17 +234,17 @@ func TestVersionedPreviewCoexistsWithRuntimeCommands(t *testing.T) {
 	if _, err := records.Update(ctx, runtimeItem); err != nil {
 		t.Fatal(err)
 	}
-	config := command.DefaultCommandConfig()
-	config.Permission, config.Identity = "custom", "hypothetical-identity"
-	config.Triggers = []string{"hello 世界"}
-	config.Match = "regex"
-	raw, _ := json.Marshal(config)
-	preview, err := records.Create(ctx, model.Record{Kind: "commands", Name: "preview", Detail: string(raw), Enabled: true})
-	if err != nil {
-		t.Fatal("hypothetical identities must not require runtime identity records", err)
+	raw := `{"schemaVersion":1,"triggers":["hello 世界"],"match":"regex","permission":"all","reply":"preview"}`
+	if _, err := records.Create(ctx, model.Record{Kind: "commands", Name: "preview", Detail: raw, Enabled: true}); err == nil {
+		t.Fatal("duplicate preview contract accepted")
 	}
-	if _, err := records.Update(ctx, preview); err != nil {
+	// Storage fixture represents already persisted PR #10 data.
+	preview, err := db.Save(ctx, model.Record{Kind: "commands", Name: "preview", Detail: raw, Enabled: true})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := records.Update(ctx, preview); err == nil {
+		t.Fatal("duplicate preview contract updated")
 	}
 	decision, err := service.Simulate(ctx, preview.ID, event)
 	if err != nil || decision.Matched || decision.Allowed {
