@@ -4,11 +4,9 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-
-	"easybot/internal/store"
 )
 
-func raw(t *testing.T, c store.CommandConfig) string {
+func raw(t *testing.T, c CommandConfig) string {
 	t.Helper()
 	v, err := json.Marshal(c)
 	if err != nil {
@@ -40,7 +38,7 @@ func TestPermissionMatrix(t *testing.T) {
 		{"admin", Context{Verified: true, Role: "admin"}, false},
 	} {
 		t.Run(test.permission+"/"+test.ctx.Role, func(t *testing.T) {
-			c := store.DefaultCommandConfig()
+			c := DefaultCommandConfig()
 			c.Permission = test.permission
 			if c.Permission == "custom" {
 				c.Identity = "operator"
@@ -57,7 +55,7 @@ func TestPermissionMatrix(t *testing.T) {
 }
 
 func TestMatchingArgumentsAndLiteralExpansion(t *testing.T) {
-	c := store.DefaultCommandConfig()
+	c := DefaultCommandConfig()
 	c.Match = "regex"
 	c.Triggers = []string{`echo (.+)`, `say (.+)`}
 	c.Reply = "{sender_name}: {arg1} ({user_id})"
@@ -72,7 +70,7 @@ func TestMatchingArgumentsAndLiteralExpansion(t *testing.T) {
 			t.Fatalf("partial match %q: %+v %v", message, result, err)
 		}
 	}
-	c = store.DefaultCommandConfig()
+	c = DefaultCommandConfig()
 	for _, message := range []string{"help", "/HELP", "/help extra", " /help", "/help\n"} {
 		result, _ := Simulate(raw(t, c), true, message, ctx)
 		if result.Matched {

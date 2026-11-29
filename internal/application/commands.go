@@ -1,0 +1,406 @@
+package application
+
+import (
+	"context"
+	"crypto/sha256"
+	"easybot/internal/adapter/types"
+	"easybot/internal/command"
+	"easybot/internal/model"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type TextCommand struct {
+	Keyword      string   `json:"keyword"`
+	Aliases      []string `json:"aliases"`
+	Prefix       string   `json:"prefix"`
+	Match        string   `json:"match"`
+	Reply        string   `json:"reply"`
+	Permission   string   `json:"permission"`
+	IdentityID   string   `json:"identityId"`
+	AdapterIDs   []string `json:"adapterIds"`
+	PeerTypes    []string `json:"peerTypes"`
+	PeerIDs      []string `json:"peerIds"`
+	UserIDs      []string `json:"userIds"`
+	MinArgs      int      `json:"minArgs"`
+	MaxArgs      int      `json:"maxArgs"`
+	UserCooldown int      `json:"userCooldown"`
+	PeerCooldown int      `json:"peerCooldown"`
+	PerMinute    int      `json:"perMinute"`
+}
+type CommandMember struct {
+	AdapterID string `json:"adapterId"`
+	Platform  string `json:"platform"`
+	UserID    string `json:"userId"`
+	Role      string `json:"role"`
+}
+type CommandIdentity struct {
+	Members []CommandMember `json:"members"`
+}
+type CommandDecision struct {
+	CommandID string   `json:"commandId,omitempty"`
+	Matched   bool     `json:"matched"`
+	Allowed   bool     `json:"allowed"`
+	Reason    string   `json:"reason"`
+	Args      []string `json:"args"`
+	Reply     string   `json:"reply,omitempty"`
+}
+type CommandAudit = model.CommandAudit
+type CommandRepository interface {
+	RecordRepository
+	SocialGroup(context.Context, string, string, string) (model.SocialGroup, error)
+	ReserveCommand(context.Context, CommandAudit) (bool, error)
+	FinishCommand(context.Context, CommandAudit) error
+	CommandAudits(context.Context) ([]CommandAudit, error)
+}
+type CommandSender interface {
+	SendReply(context.Context, string, string, string, string, string) (string, error)
+}
+type Commands struct {
+	repository CommandRepository
+	sender     CommandSender
+	logger     *slog.Logger
+	mu         sync.Mutex
+	cooldown   map[string]time.Time
+	windows    map[string][]time.Time
+	slots      chan struct{}
+	now        func() time.Time
+}
+
+func NewCommands(repo CommandRepository, sender CommandSender, logger *slog.Logger) *Commands {
+	return &Commands{repository: repo, sender: sender, logger: logger, cooldown: map[string]time.Time{}, windows: map[string][]time.Time{}, slots: make(chan struct{}, 4), now: time.Now}
+}
+func ValidateCommandRecord(item Record) error {
+	bad := func(message string) error { return &ValidationError{Message: message} }
+	if item.Kind == "command-identities" {
+		var identity CommandIdentity
+		if json.Unmarshal([]byte(item.Detail), &identity) != nil || len(identity.Members) == 0 || len(identity.Members) > 1000 {
+			return bad("命令身份需要 1–1000 条成员规则")
+		}
+		for _, m := range identity.Members {
+			if len(m.AdapterID) > 36 || len(m.UserID) > 128 {
+				return bad("身份中的适配器或用户 ID 过长")
+			}
+			if m.AdapterID == "" || (m.Platform != "qq" && m.Platform != "qqbot") || (m.UserID == "" && m.Role == "") || (m.Role != "" && m.Role != "admin" && m.Role != "owner") {
+				return bad("身份规则必须指定适配器、平台，以及用户 ID 或可信管理角色")
+			}
+		}
+		return nil
+	}
+	if item.Kind != "commands" {
+		return nil
+	}
+	var c TextCommand
+	if json.Unmarshal([]byte(item.Detail), &c) != nil {
+		return bad("命令配置必须为 JSON")
+	}
+	if c.Keyword == "" || len(c.Keyword) > 256 || len(c.Prefix) > 32 || len(c.Aliases) > 32 || len(c.Reply) == 0 || len(c.Reply) > 4000 {
+		return bad("关键词、别名或回复长度无效（回复最多 4000 字节）")
+	}
+	if c.Match != "exact" && c.Match != "regex" {
+		return bad("匹配方式必须为 exact 或 regex")
+	}
+	if c.Match == "regex" {
+		if _, err := regexp.Compile("^(?:" + c.Keyword + ")$"); err != nil {
+			return bad("正则表达式无效（使用 Go RE2 语法）")
+		}
+		if len(c.Aliases) > 0 {
+			return bad("正则命令不支持别名")
+		}
+	}
+	for _, alias := range append([]string{c.Keyword}, c.Aliases...) {
+		if strings.TrimSpace(alias) == "" || len(alias) > 256 || (c.Match == "exact" && strings.ContainsAny(alias, " \t\r\n")) {
+			return bad("精确匹配的关键词和别名必须为单个词")
+		}
+	}
+	if c.Permission != "all" && c.Permission != "admin" && c.Permission != "owner" && c.Permission != "custom" {
+		return bad("权限必须为 all/admin/owner/custom；游戏绑定权限本期不开放")
+	}
+	if c.Permission == "custom" && c.IdentityID == "" {
+		return bad("请选择命令身份")
+	}
+	if c.MinArgs < 0 || c.MaxArgs < c.MinArgs || c.MaxArgs > 32 || c.UserCooldown < 0 || c.UserCooldown > 86400 || c.PeerCooldown < 0 || c.PeerCooldown > 86400 || c.PerMinute < 1 || c.PerMinute > 600 {
+		return bad("参数数目、冷却或每分钟限额无效（限额 1–600）")
+	}
+	for _, kind := range c.PeerTypes {
+		if kind != "group" && kind != "private" && kind != "channel" {
+			return bad("会话类型无效")
+		}
+	}
+	for _, list := range [][]string{c.AdapterIDs, c.PeerTypes, c.PeerIDs, c.UserIDs} {
+		if len(list) > 1000 {
+			return bad("范围列表过长")
+		}
+		for _, v := range list {
+			if v == "" || len(v) > 128 {
+				return bad("范围 ID 无效")
+			}
+		}
+	}
+	return nil
+}
+func includes(values []string, value string) bool {
+	for _, v := range values {
+		if v == value {
+			return true
+		}
+	}
+	return false
+}
+func inScope(values []string, value string) bool { return len(values) == 0 || includes(values, value) }
+func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (CommandDecision, TextCommand) {
+	d := CommandDecision{CommandID: item.ID, Reason: "no_match", Args: []string{}}
+	var c TextCommand
+	if command.IsVersionedCommandConfig(item.Detail) || ValidateCommandRecord(item) != nil || json.Unmarshal([]byte(item.Detail), &c) != nil {
+		d.Reason = "invalid_config"
+		return d, c
+	}
+	if !item.Enabled {
+		d.Reason = "disabled"
+		return d, c
+	}
+	text := strings.TrimSpace(e.Content)
+	if len(text) > 8192 || !strings.HasPrefix(text, c.Prefix) {
+		return d, c
+	}
+	text = strings.TrimPrefix(text, c.Prefix)
+	if c.Match == "regex" {
+		re, _ := regexp.Compile("^(?:" + c.Keyword + ")$")
+		matches := re.FindStringSubmatch(text)
+		if matches == nil {
+			return d, c
+		}
+		d.Args = matches[1:]
+	} else {
+		fields := strings.Fields(text)
+		if len(fields) == 0 || (fields[0] != c.Keyword && !includes(c.Aliases, fields[0])) {
+			return d, c
+		}
+		d.Args = fields[1:]
+	}
+	d.Matched = true
+	d.Reason = "denied"
+	if e.Type != "message" || e.IsBot || e.SenderID == "" || e.PeerID == "" || e.AdapterID == "" || (e.SelfID != "" && e.SelfID == e.SenderID) {
+		d.Reason = "invalid_event"
+		return d, c
+	}
+	if e.MessageType != "group" && e.MessageType != "channel" && e.MessageType != "private" {
+		d.Reason = "invalid_event"
+		return d, c
+	}
+	if e.MessageType != "private" {
+		g, err := s.repository.SocialGroup(ctx, e.AdapterID, e.MessageType, e.PeerID)
+		if err != nil || !g.Enabled || !g.CommandsEnabled {
+			d.Reason = "group_commands_disabled"
+			return d, c
+		}
+		if len(g.AllowedCommands) > 0 && !includes(g.AllowedCommands, item.ID) {
+			d.Reason = "group_command_not_allowed"
+			return d, c
+		}
+	}
+	if !inScope(c.AdapterIDs, e.AdapterID) || !inScope(c.PeerTypes, e.MessageType) || !inScope(c.PeerIDs, e.PeerID) || !inScope(c.UserIDs, e.SenderID) {
+		d.Reason = "scope_denied"
+		return d, c
+	}
+	allowed := c.Permission == "all" || (c.Permission == "admin" && (e.SenderRole == "admin" || e.SenderRole == "owner")) || (c.Permission == "owner" && e.SenderRole == "owner")
+	if c.Permission == "custom" {
+		record, err := s.repository.Get(ctx, "command-identities", c.IdentityID)
+		var identity CommandIdentity
+		if err == nil && record.Enabled && ValidateCommandRecord(record) == nil && json.Unmarshal([]byte(record.Detail), &identity) == nil {
+			for _, m := range identity.Members {
+				if m.AdapterID == e.AdapterID && m.Platform == e.Platform && (m.UserID == "" || m.UserID == e.SenderID) && (m.Role == "" || m.Role == e.SenderRole) {
+					allowed = true
+					break
+				}
+			}
+		}
+	}
+	if !allowed {
+		d.Reason = "permission_denied"
+		return d, c
+	}
+	if len(d.Args) < c.MinArgs || len(d.Args) > c.MaxArgs {
+		d.Reason = "invalid_arguments"
+		return d, c
+	}
+	replacements := []string{"{sender}", e.SenderName, "{senderId}", e.SenderID, "{peerId}", e.PeerID, "{args}", strings.Join(d.Args, " ")}
+	for i, arg := range d.Args {
+		replacements = append(replacements, fmt.Sprintf("{arg%d}", i+1), arg)
+	}
+	d.Reply = strings.NewReplacer(replacements...).Replace(c.Reply)
+	if len(d.Reply) > 4000 {
+		d.Reason = "reply_too_long"
+		d.Reply = ""
+		return d, c
+	}
+	d.Allowed = true
+	d.Reason = "allowed"
+	return d, c
+}
+func (s *Commands) Simulate(ctx context.Context, id string, e types.Event) (CommandDecision, error) {
+	item, err := s.repository.Get(ctx, "commands", id)
+	if err != nil {
+		return CommandDecision{}, err
+	}
+	d, _ := s.inspect(ctx, item, e)
+	return d, nil
+}
+func (s *Commands) limits(id string, c TextCommand, e types.Event, consume bool) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	for key, until := range s.cooldown {
+		if !until.After(now) {
+			delete(s.cooldown, key)
+		}
+	}
+	for key, window := range s.windows {
+		n := 0
+		for _, at := range window {
+			if now.Sub(at) < time.Minute {
+				window[n] = at
+				n++
+			}
+		}
+		if n == 0 {
+			delete(s.windows, key)
+		} else {
+			s.windows[key] = window[:n]
+		}
+	}
+	base := id + "\x00" + e.AdapterID
+	peer := base + "\x00" + e.MessageType + "\x00" + e.PeerID
+	user := peer + "\x00" + e.SenderID
+	if s.cooldown[user].After(now) {
+		return "user_cooldown"
+	}
+	if s.cooldown[peer].After(now) {
+		return "peer_cooldown"
+	}
+	if len(s.windows[base]) >= c.PerMinute {
+		return "rate_limited"
+	}
+	if len(s.cooldown) >= 10000 || len(s.windows) >= 10000 {
+		return "capacity_limited"
+	}
+	if consume {
+		if c.UserCooldown > 0 {
+			s.cooldown[user] = now.Add(time.Duration(c.UserCooldown) * time.Second)
+		}
+		if c.PeerCooldown > 0 {
+			s.cooldown[peer] = now.Add(time.Duration(c.PeerCooldown) * time.Second)
+		}
+		s.windows[base] = append(s.windows[base], now)
+	}
+	return ""
+}
+func (s *Commands) Handle(ctx context.Context, e types.Event) error {
+	items, err := s.repository.List(ctx, "commands")
+	if err != nil {
+		s.logger.Error("命令列表读取失败")
+		return err
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	for _, item := range items {
+		d, c := s.inspect(ctx, item, e)
+		if !d.Matched {
+			continue
+		}
+		if d.Allowed {
+			if reason := s.limits(item.ID, c, e, false); reason != "" {
+				d.Allowed = false
+				d.Reason = reason
+			}
+		}
+		started := time.Now()
+		eventID := e.ID
+		if eventID == "" {
+			eventID = e.MessageID
+		}
+		if eventID == "" {
+			eventID = fmt.Sprint(started.UnixNano())
+		}
+		sum := sha256.Sum256([]byte(e.AdapterID + "\x00" + e.MessageType + "\x00" + e.PeerID + "\x00" + e.SenderID + "\x00" + eventID + "\x00" + item.ID))
+		audit := CommandAudit{ID: hex.EncodeToString(sum[:]), CommandID: item.ID, AdapterID: e.AdapterID, PeerType: e.MessageType, PeerID: e.PeerID, SenderID: e.SenderID, EventID: eventID, State: "reserved", Reason: d.Reason}
+		reserved, err := s.repository.ReserveCommand(ctx, audit)
+		if err != nil {
+			return err
+		}
+		if !reserved {
+			return nil
+		}
+		if d.Allowed {
+			if reason := s.limits(item.ID, c, e, true); reason != "" {
+				d.Allowed = false
+				d.Reason = reason
+			}
+		}
+		if !d.Allowed {
+			audit.State = "rejected"
+			audit.Reason = d.Reason
+		} else {
+			select {
+			case s.slots <- struct{}{}:
+				sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				if s.sender == nil {
+					err = fmt.Errorf("sender unavailable")
+				} else {
+					err = s.sendReply(sendCtx, e, d.Reply)
+				}
+				cancel()
+				<-s.slots
+				audit.State = "accepted"
+				audit.Reason = "platform_accepted"
+				if err != nil {
+					audit.State = "failed"
+					audit.Reason = "send_failed_or_unconfirmed"
+					if apiErr, ok := err.(*types.APIError); ok {
+						audit.Reason = apiErr.Code
+					}
+				}
+			default:
+				audit.State = "rejected"
+				audit.Reason = "concurrency_limited"
+			}
+		}
+		audit.DurationMS = time.Since(started).Milliseconds()
+		if err = s.repository.FinishCommand(ctx, audit); err != nil {
+			s.logger.Error("命令审计写入失败", "execution", audit.ID)
+			return err
+		}
+		s.logger.Info("命令处理", "command", item.ID, "adapter", e.AdapterID, "peer", e.PeerID, "event", eventID, "result", audit.State, "reason", audit.Reason, "duration_ms", audit.DurationMS)
+		return nil // one matched command per event; stable ID order resolves collisions
+	}
+	return nil
+}
+
+func (s *Commands) sendReply(ctx context.Context, e types.Event, reply string) error {
+	for attempt := 0; attempt < 3; attempt++ {
+		_, err := s.sender.SendReply(ctx, e.AdapterID, e.MessageType, e.PeerID, reply, e.MessageID)
+		if err == nil {
+			return nil
+		}
+		apiErr, ok := err.(*types.APIError)
+		// Only retry explicit non-acceptance. A network timeout may have delivered
+		// the message and must remain unconfirmed rather than duplicate a reply.
+		if !ok || !apiErr.Retryable || (apiErr.Code != "adapter_rate_limited" && apiErr.Code != "adapter_offline") || attempt == 2 {
+			return err
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return nil
+}

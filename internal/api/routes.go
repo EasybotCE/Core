@@ -6,14 +6,11 @@ func (s *server) registerRoutes(mux *http.ServeMux) {
 	s.registerSystemRoutes(mux)
 	s.registerAuthRoutes(mux)
 	s.registerRecordRoutes(mux)
-	s.registerCommandRoutes(mux)
+	s.registerCommandDiagnosticRoutes(mux)
 	s.registerAdapterRoutes(mux)
 	s.registerLogRoutes(mux)
 	s.registerBridgeRoutes(mux)
-	if s.bridgeManager != nil {
-		mux.Handle("/bridge", s.bridgeManager)
-	}
-	mux.Handle("/", http.FileServer(http.Dir(staticDirectory())))
+	s.registerBindingRoutes(mux)
 }
 
 func (s *server) registerSystemRoutes(mux *http.ServeMux) {
@@ -30,6 +27,8 @@ func (s *server) registerAuthRoutes(mux *http.ServeMux) {
 }
 
 func (s *server) registerRecordRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/commands/{id}/simulate", s.simulateCommand)
+	mux.HandleFunc("GET /api/v1/commands/audit", s.commandAudit)
 	mux.HandleFunc("GET /api/v1/records", s.listRecords)
 	mux.HandleFunc("POST /api/v1/records", s.createRecord)
 	mux.HandleFunc("PUT /api/v1/records/{kind}/{id}", s.updateRecord)
@@ -37,6 +36,14 @@ func (s *server) registerRecordRoutes(mux *http.ServeMux) {
 }
 
 func (s *server) registerAdapterRoutes(mux *http.ServeMux) {
+	// QQ authenticates this public endpoint with Ed25519, not admin cookies.
+	if s.adapterManager != nil {
+		mux.HandleFunc("POST /callbacks/qq/{id}", s.adapterManager.Webhook)
+	}
+	mux.HandleFunc("GET /api/v1/social/groups", s.socialGroups)
+	mux.HandleFunc("PUT /api/v1/social/groups/{id}/{peerType}/{peerId}", s.saveSocialGroup)
+	mux.HandleFunc("PUT /api/v1/adapter/{id}/enabled", s.adapterEnabled)
+	mux.HandleFunc("DELETE /api/v1/adapter/{id}", s.deleteAdapter)
 	mux.HandleFunc("GET /api/v1/adapter/types", s.adapterTypes)
 	mux.HandleFunc("GET /api/v1/adapter/list", s.adapters)
 	mux.HandleFunc("POST /api/v1/adapter/create", s.createAdapter)
@@ -64,8 +71,16 @@ func (s *server) registerBridgeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/servers/{id}/token", s.rotateServerToken)
 }
 
-func (s *server) registerCommandRoutes(mux *http.ServeMux) {
+func (s *server) registerBindingRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/bindings", s.listBindings)
+	mux.HandleFunc("POST /api/v1/bindings/challenges", s.bindingChallenges)
+	mux.HandleFunc("POST /api/v1/bindings/confirm", s.confirmBinding)
+	mux.HandleFunc("DELETE /api/v1/bindings/{id}", s.deleteBinding)
+	mux.HandleFunc("GET /api/v1/bindings/audit", s.bindingAudit)
+}
+
+func (s *server) registerCommandDiagnosticRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/commands/validate", s.validateCommand)
-	mux.HandleFunc("POST /api/v1/commands/simulate", s.simulateCommand)
+	mux.HandleFunc("POST /api/v1/commands/simulate", s.simulateCommandDraft)
 	mux.HandleFunc("POST /api/v1/commands/diagnose", s.diagnoseCommands)
 }

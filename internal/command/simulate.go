@@ -5,8 +5,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"easybot/internal/store"
 )
 
 // Context is hypothetical in simulation. A future runtime must derive it from
@@ -33,11 +31,11 @@ type Result struct {
 
 func ValidateInput(message string, ctx Context) error {
 	if len(message) > 8192 || len(ctx.UserID) > 128 || len(ctx.SenderName) > 512 || len(ctx.Identities) > 32 {
-		return &store.ValidationError{Field: "context", Message: "消息或模拟身份超过长度上限"}
+		return &ValidationError{Field: "context", Message: "消息或模拟身份超过长度上限"}
 	}
 	for _, identity := range ctx.Identities {
 		if len(identity) > 120 {
-			return &store.ValidationError{Field: "context.identities", Message: "模拟身份标识最多 120 字节"}
+			return &ValidationError{Field: "context.identities", Message: "模拟身份标识最多 120 字节"}
 		}
 	}
 	return nil
@@ -47,7 +45,7 @@ func ValidateInput(message string, ctx Context) error {
 // one command only. No database, network, process or cooldown state is changed.
 func Simulate(raw string, enabled bool, message string, ctx Context) (Result, error) {
 	result := Result{Simulated: true, Arguments: []string{}}
-	config, err := store.ValidateCommandConfig(raw)
+	config, err := ValidateCommandConfig(raw)
 	if err != nil {
 		return result, err
 	}

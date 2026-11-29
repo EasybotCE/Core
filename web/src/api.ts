@@ -27,10 +27,10 @@ export function createApiClient(options: ClientOptions = {}) {
       const response = await (options.fetch ?? globalThis.fetch)(url, { ...init, headers, credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
       const requestId = response.headers.get('X-Request-ID') ?? ''
       if (!response.ok) {
-        if (response.status === 401 && !url.startsWith('/api/v1/auth/')) options.onUnauthorized?.()
         const body = await response.json().catch(() => ({})) as Record<string, unknown>
         const message = typeof body.message === 'string' ? body.message.slice(0, 800) : `请求失败 (${response.status})`
         const code = typeof body.code === 'string' ? body.code : 'request_failed'
+        if (response.status === 401 && !code.startsWith('adapter_') && !url.startsWith('/api/v1/auth/')) options.onUnauthorized?.()
         const field = typeof body.field === 'string' ? body.field : ''
         const value = body.dependency as Partial<Dependency> | undefined
         const dependency = value && typeof value.id === 'string' && typeof value.kind === 'string' && typeof value.name === 'string' ? value as Dependency : undefined

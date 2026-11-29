@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"easybot/internal/command"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -17,35 +18,35 @@ func contractJSON(t *testing.T, value any) string {
 }
 
 func TestCommandConfigValidation(t *testing.T) {
-	for _, change := range []func(*CommandConfig){
-		func(c *CommandConfig) { c.SchemaVersion = 0 },
-		func(c *CommandConfig) { c.Action = "shell" },
-		func(c *CommandConfig) { c.Action = "papi" },
-		func(c *CommandConfig) { c.Prefix = "bad prefix" },
-		func(c *CommandConfig) { c.Triggers = []string{} },
-		func(c *CommandConfig) { c.Triggers = []string{"help", "help"} },
-		func(c *CommandConfig) { c.Triggers = []string{"help extra"} },
-		func(c *CommandConfig) { c.Match = "regex"; c.Triggers = []string{"("} },
-		func(c *CommandConfig) { c.Match = "regex"; c.Triggers = []string{`(a)\1`} },
-		func(c *CommandConfig) { c.Match = "regex"; c.Triggers = []string{`a)\z|(?:b`} },
-		func(c *CommandConfig) { c.Match = "regex"; c.Triggers = []string{strings.Repeat("(a)", 10)} },
-		func(c *CommandConfig) { c.Permission = "superuser" },
-		func(c *CommandConfig) { c.Permission = "custom" },
-		func(c *CommandConfig) { c.Identity = "unexpected" },
-		func(c *CommandConfig) { c.Reply = "{arg1}" },
-		func(c *CommandConfig) { c.Reply = "{sender_name" },
-		func(c *CommandConfig) { c.Reply = "{unknown}" },
-		func(c *CommandConfig) { c.Reply = "" },
+	for _, change := range []func(*command.CommandConfig){
+		func(c *command.CommandConfig) { c.SchemaVersion = 0 },
+		func(c *command.CommandConfig) { c.Action = "shell" },
+		func(c *command.CommandConfig) { c.Action = "papi" },
+		func(c *command.CommandConfig) { c.Prefix = "bad prefix" },
+		func(c *command.CommandConfig) { c.Triggers = []string{} },
+		func(c *command.CommandConfig) { c.Triggers = []string{"help", "help"} },
+		func(c *command.CommandConfig) { c.Triggers = []string{"help extra"} },
+		func(c *command.CommandConfig) { c.Match = "regex"; c.Triggers = []string{"("} },
+		func(c *command.CommandConfig) { c.Match = "regex"; c.Triggers = []string{`(a)\1`} },
+		func(c *command.CommandConfig) { c.Match = "regex"; c.Triggers = []string{`a)\z|(?:b`} },
+		func(c *command.CommandConfig) { c.Match = "regex"; c.Triggers = []string{strings.Repeat("(a)", 10)} },
+		func(c *command.CommandConfig) { c.Permission = "superuser" },
+		func(c *command.CommandConfig) { c.Permission = "custom" },
+		func(c *command.CommandConfig) { c.Identity = "unexpected" },
+		func(c *command.CommandConfig) { c.Reply = "{arg1}" },
+		func(c *command.CommandConfig) { c.Reply = "{sender_name" },
+		func(c *command.CommandConfig) { c.Reply = "{unknown}" },
+		func(c *command.CommandConfig) { c.Reply = "" },
 	} {
-		c := DefaultCommandConfig()
+		c := command.DefaultCommandConfig()
 		change(&c)
-		if _, err := ValidateCommandConfig(contractJSON(t, c)); err == nil {
+		if _, err := command.ValidateCommandConfig(contractJSON(t, c)); err == nil {
 			t.Fatalf("invalid config accepted: %+v", c)
 		}
 	}
-	valid := contractJSON(t, DefaultCommandConfig())
+	valid := contractJSON(t, command.DefaultCommandConfig())
 	for _, value := range []string{"null", valid + " {}", strings.TrimSuffix(valid, "}") + `,"unknown":true}`} {
-		if _, err := ValidateCommandConfig(value); err == nil {
+		if _, err := command.ValidateCommandConfig(value); err == nil {
 			t.Fatal("invalid JSON accepted")
 		}
 	}
@@ -58,7 +59,7 @@ func TestCommandSaveValidationAndLegacyPreservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	item, err := db.Save(ctx, Record{Kind: "commands", Name: "command", Detail: contractJSON(t, DefaultCommandConfig()), Enabled: true})
+	item, err := db.Save(ctx, Record{Kind: "commands", Name: "command", Detail: contractJSON(t, command.DefaultCommandConfig()), Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +100,6 @@ func TestCommandSaveValidationAndLegacyPreservation(t *testing.T) {
 }
 
 func validateCommandRecord(item Record) error {
-	_, err := ValidateCommandConfig(item.Detail)
+	_, err := command.ValidateCommandConfig(item.Detail)
 	return err
 }

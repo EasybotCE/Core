@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	adaptertypes "easybot/internal/adapter/types"
 	logruntime "easybot/internal/runtime"
 	"github.com/gorilla/websocket"
 )
@@ -25,55 +26,20 @@ type Config struct {
 	HeartBeatInterval int    `json:"HeartBeatInterval"`
 }
 
-type State string
+type State = adaptertypes.State
 
 const (
-	StateStopped      State = "stopped"
-	StateStarting     State = "starting"
-	StateConnected    State = "connected"
-	StateReconnecting State = "reconnecting"
-	StateStopping     State = "stopping"
-	StateFailed       State = "failed"
+	StateStopped      = adaptertypes.StateStopped
+	StateStarting     = adaptertypes.StateStarting
+	StateConnected    = adaptertypes.StateConnected
+	StateReconnecting = adaptertypes.StateReconnecting
+	StateStopping     = adaptertypes.StateStopping
+	StateFailed       = adaptertypes.StateFailed
 )
 
-type Status struct {
-	State          State      `json:"state"`
-	ConnectedAt    *time.Time `json:"connectedAt,omitempty"`
-	LastReceivedAt *time.Time `json:"lastReceivedAt,omitempty"`
-	LastError      string     `json:"lastError,omitempty"`
-	LastErrorCode  string     `json:"lastErrorCode,omitempty"`
-	ReconnectCount uint64     `json:"reconnectCount"`
-	Received       uint64     `json:"received"`
-	Sent           uint64     `json:"sent"`
-	SelfID         string     `json:"selfId,omitempty"`
-	Nickname       string     `json:"nickname,omitempty"`
-	ConnectionID   string     `json:"connectionId,omitempty"`
-}
-
-type Event struct {
-	ID            string          `json:"id"`
-	Type          string          `json:"type"`
-	SubType       string          `json:"subType,omitempty"`
-	MetaEventType string          `json:"metaEventType,omitempty"`
-	NoticeType    string          `json:"noticeType,omitempty"`
-	MessageID     string          `json:"messageId,omitempty"`
-	MessageType   string          `json:"messageType,omitempty"`
-	SelfID        string          `json:"selfId,omitempty"`
-	PeerID        string          `json:"peerId,omitempty"`
-	SenderID      string          `json:"senderId,omitempty"`
-	SenderName    string          `json:"senderName,omitempty"`
-	Content       string          `json:"content,omitempty"`
-	OccurredAt    time.Time       `json:"occurredAt"`
-	Raw           json.RawMessage `json:"raw,omitempty"`
-}
-
-type APIError struct {
-	Code      string `json:"code"`
-	Message   string `json:"message"`
-	Retryable bool   `json:"retryable"`
-}
-
-func (e *APIError) Error() string { return e.Message }
+type Status = adaptertypes.Status
+type Event = adaptertypes.Event
+type APIError = adaptertypes.APIError
 
 var Capabilities = []string{"group_message_receive", "private_message_receive", "group_message_send", "private_message_send", "group_list", "heartbeat"}
 
@@ -289,13 +255,22 @@ func (r *Runtime) run() {
 	defer func() {
 		r.mu.Lock()
 		r.started = false
+		conn := r.conn
 		r.conn = nil
-		r.status.State = StateStopped
+		if r.status.State != StateFailed {
+			r.status.State = StateStopped
+		}
 		for echo, pending := range r.pending {
 			delete(r.pending, echo)
-			pending <- response{err: &APIError{Code: "adapter_disconnected", Message: "OneBot 连接已关闭", Retryable: true}}
+			select {
+			case pending <- response{err: &APIError{Code: "adapter_disconnected", Message: "OneBot 连接已关闭", Retryable: true}}:
+			default:
+			}
 		}
 		r.mu.Unlock()
+		if conn != nil {
+			_ = conn.Close()
+		}
 		close(r.done)
 	}()
 	backoff := time.Second
@@ -313,6 +288,12 @@ func (r *Runtime) run() {
 			requestCtx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
 			packet, callErr := r.call(requestCtx, "get_login_info", map[string]any{})
 			cancel()
+			if callErr == nil {
+				data, _ := packet["data"].(map[string]any)
+				if dataString(data, "user_id") == "" {
+					callErr = &APIError{Code: "adapter_protocol_error", Message: "OneBot 身份响应缺少 user_id", Retryable: false}
+				}
+			}
 			if callErr == nil {
 				data, _ := packet["data"].(map[string]any)
 				r.mu.Lock()
@@ -347,7 +328,15 @@ func (r *Runtime) run() {
 		r.status.ReconnectCount++
 		r.status.LastError = safeMessage(err)
 		r.status.LastErrorCode = errorCode(err)
+		var apiErr *APIError
+		fatal := errors.As(err, &apiErr) && !apiErr.Retryable
+		if fatal {
+			r.status.State = StateFailed
+		}
 		r.mu.Unlock()
+		if fatal {
+			return
+		}
 		select {
 		case <-r.ctx.Done():
 			return
@@ -390,9 +379,15 @@ func (r *Runtime) readLoop(conn *websocket.Conn, result chan<- error) {
 			r.mu.RUnlock()
 			if pending != nil {
 				if isFailedAPIResponse(packet) {
-					pending <- response{err: classifyAPIResponse(packet)}
+					select {
+					case pending <- response{err: classifyAPIResponse(packet)}:
+					default:
+					}
 				} else {
-					pending <- response{packet: packet}
+					select {
+					case pending <- response{packet: packet}:
+					default:
+					}
 				}
 			}
 			continue
@@ -436,8 +431,26 @@ func (r *Runtime) handleEvent(raw []byte, packet map[string]any) {
 		}
 		event.SenderID = dataString(packet, "user_id")
 		sender, _ := packet["sender"].(map[string]any)
-		event.SenderName = dataString(sender, "nickname")
+		event.SenderName = firstString(sender, "card", "nickname")
+		event.SenderRole = dataString(sender, "role")
+		if event.SenderRole != "owner" && event.SenderRole != "admin" && event.SenderRole != "member" {
+			event.SenderRole = "unknown"
+		}
+		event.IsBot = event.SelfID != "" && event.SenderID == event.SelfID
 		event.Content = dataString(packet, "raw_message")
+		if event.Content == "" {
+			switch message := packet["message"].(type) {
+			case string:
+				event.Content = message
+			case []any:
+				for _, value := range message {
+					if segment, ok := value.(map[string]any); ok && segment["type"] == "text" {
+						data, _ := segment["data"].(map[string]any)
+						event.Content += dataString(data, "text")
+					}
+				}
+			}
+		}
 	}
 	if r.onEvent != nil {
 		r.onEvent(event)
@@ -491,7 +504,10 @@ func (r *Runtime) call(ctx context.Context, action string, params map[string]any
 		return nil, err
 	}
 	r.writeMu.Lock()
-	err = conn.WriteMessage(websocket.TextMessage, data)
+	err = func() error {
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		return conn.WriteMessage(websocket.TextMessage, data)
+	}()
 	r.writeMu.Unlock()
 	if err != nil {
 		return nil, &APIError{Code: "adapter_network_error", Message: "OneBot 请求发送失败", Retryable: true}
@@ -521,11 +537,14 @@ func classifyDialError(err error, response *http.Response) error {
 	if response != nil && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
 		return &APIError{Code: "adapter_auth_failed", Message: "OneBot 鉴权失败，请检查 AccessToken", Retryable: false}
 	}
+	if response != nil {
+		return &APIError{Code: "adapter_handshake_failed", Message: fmt.Sprintf("OneBot WebSocket 握手失败：HTTP %d %s", response.StatusCode, http.StatusText(response.StatusCode)), Retryable: response.StatusCode >= 500}
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		return apiErr
 	}
-	return &APIError{Code: "adapter_network_error", Message: "无法连接 OneBot WebSocket 服务", Retryable: true}
+	return &APIError{Code: "adapter_network_error", Message: "无法连接 OneBot WebSocket 服务：" + logruntime.Redact(err.Error()), Retryable: true}
 }
 
 func classifyReadError(err error) error {

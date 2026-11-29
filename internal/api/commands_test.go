@@ -37,7 +37,7 @@ func TestCommandSimulationHTTP(t *testing.T) {
 		handler.ServeHTTP(res, req)
 		return res
 	}
-	c := store.DefaultCommandConfig()
+	c := command.DefaultCommandConfig()
 	c.Permission = "admin"
 	c.Reply = "private preview {sender_name}"
 	raw, _ := json.Marshal(c)

@@ -1,11 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import ts from 'typescript'
-
-const source = await readFile(new URL('../src/api.ts', import.meta.url), 'utf8')
-const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText
-const { createApiClient, ApiError } = await import(`data:text/javascript;base64,${Buffer.from(output).toString('base64')}`)
+import { createApiClient, ApiError } from '../src/api.ts'
 
 test('preserves typed errors, dependency and request ID', async () => {
   const client = createApiClient({ fetch: async () => new Response(JSON.stringify({ code: 'record_referenced', message: '配置被引用', dependency: { id: 'route-id', kind: 'sync-rules', name: '官方群同步' } }), { status: 409, headers: { 'X-Request-ID': 'diagnostic-id' } }) })
@@ -46,4 +41,11 @@ test('only management 401 invalidates the console session', async () => {
 test('HTML error responses do not leak raw internal error output', async () => {
   const client = createApiClient({ fetch: async () => new Response('<html>internal details</html>', { status: 500 }) })
   await assert.rejects(client('/api/v1/logs'), error => error instanceof ApiError && error.status === 500 && !error.message.includes('internal details'))
+})
+
+test('平台鉴权 401 不清除管理员会话', async () => {
+ let loggedOut = 0
+ const client = createApiClient({ fetch: async () => new Response(JSON.stringify({ code: 'adapter_auth_failed', message: '平台令牌错误' }), { status: 401 }), onUnauthorized: () => loggedOut++ })
+ await assert.rejects(client('/api/v1/adapter/a/test'), /平台令牌错误/)
+ assert.equal(loggedOut, 0)
 })

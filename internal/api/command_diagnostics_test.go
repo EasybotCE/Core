@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"easybot/internal/command"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -42,7 +43,7 @@ func TestCommandDiagnostics(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, permission := range []string{"all", "admin", "owner"} {
-		config := store.DefaultCommandConfig()
+		config := command.DefaultCommandConfig()
 		config.Permission = permission
 		raw, _ := json.Marshal(config)
 		_, err := db.Save(ctx, store.Record{Kind: "commands", Name: permission, Detail: string(raw), Enabled: true})
@@ -50,7 +51,7 @@ func TestCommandDiagnostics(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	config, _ := json.Marshal(store.DefaultCommandConfig())
+	config, _ := json.Marshal(command.DefaultCommandConfig())
 	for _, name := range []string{"disabled", "legacy"} {
 		item, err := db.Save(ctx, store.Record{Kind: "commands", Name: name, Detail: string(config), Enabled: name != "disabled"})
 		if err != nil {

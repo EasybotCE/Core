@@ -1,4 +1,4 @@
-package store
+package command
 
 import (
 	"bytes"
@@ -125,4 +125,15 @@ func ValidateCommandConfig(raw string) (CommandConfig, error) {
 		return config, invalid("reply", "回复变量括号不完整")
 	}
 	return config, nil
+}
+
+// IsVersionedCommandConfig distinguishes preview contracts from runtime keyword configurations.
+// Presence, including an invalid version, opts into strict versioned validation.
+func IsVersionedCommandConfig(raw string) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &fields) != nil {
+		return false
+	}
+	_, ok := fields["schemaVersion"]
+	return ok
 }
