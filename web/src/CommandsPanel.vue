@@ -53,15 +53,32 @@ onMounted(() => { void run(load) })
     <article v-for="item in items" :key="item.id" class="social-group"><div><b>{{ item.name }}</b><small>{{ item.id }}</small></div><div class="social-actions"><button class="btn-secondary" :disabled="busy" @click="toggle(item)">{{ item.enabled ? '已启用' : '已停用' }}</button><button class="btn-secondary" :disabled="busy" @click="edit(item)">编辑</button><button class="btn-secondary" :disabled="busy" @click="remove(item)">删除</button></div></article>
     <p v-if="!items.length && !busy">尚无命令，创建一条文本回复开始使用。</p>
     <form v-if="editing !== null" class="command-form" @submit.prevent="save">
-      <label class="field">名称<input v-model="name" required maxlength="120" /></label><label class="field">匹配方式<select v-model="command.match"><option value="exact">关键词 + 参数</option><option value="regex">整条正文正则（捕获组作为参数）</option></select></label>
-      <label class="field">前缀<input v-model="command.prefix" maxlength="32" placeholder="可留空" /></label><label class="field">关键词 / 正则<input v-model="command.keyword" required maxlength="256" /></label><label v-if="command.match === 'exact'" class="field">别名<input v-model="aliases" placeholder="逗号或空格分隔" /></label>
-      <label class="field">权限<select v-model="command.permission"><option value="all">全员</option><option value="admin">群管理员或群主</option><option value="owner">仅群主</option><option value="custom">自定义身份</option></select></label><label v-if="command.permission === 'custom'" class="field">命令身份<select v-model="command.identityId" required><option value="">请选择</option><option v-for="i in identities" :key="i.id" :value="i.id">{{ i.name }}{{ i.enabled ? '' : '（停用）' }}</option></select></label>
-      <label class="field">适配器范围（不选为全部）<select v-model="command.adapterIds" multiple><option v-for="a in adapters" :key="a.id" :value="a.id">{{ a.name }}</option></select></label><label class="field">会话类型（不选为全部）<select v-model="command.peerTypes" multiple><option value="group">普通群</option><option value="channel">频道</option><option value="private">私聊</option></select></label>
-      <label class="field">会话 ID 范围<input v-model="peerIds" placeholder="逗号分隔，留空为全部；建议同时指定适配器" /></label><label class="field">用户 ID 范围<input v-model="userIds" placeholder="逗号分隔，留空为全部" /></label>
-      <label class="field">最少参数<input v-model.number="command.minArgs" type="number" min="0" max="32" required /></label><label class="field">最多参数<input v-model.number="command.maxArgs" type="number" :min="command.minArgs" max="32" required /></label>
-      <label class="field">用户冷却（秒）<input v-model.number="command.userCooldown" type="number" min="0" max="86400" required /></label><label class="field">会话冷却（秒）<input v-model.number="command.peerCooldown" type="number" min="0" max="86400" required /></label><label class="field">每适配器每分钟限额<input v-model.number="command.perMinute" type="number" min="1" max="600" required /></label>
-      <label class="field command-wide">文本回复<textarea v-model="command.reply" required rows="4" maxlength="4000" /><small>变量：{sender}、{senderId}、{peerId}、{args}、{arg1}…；变量只进行文本替换。</small></label>
-      <label><input v-model="enabled" type="checkbox" /> 启用命令</label><div class="social-actions"><button class="btn-primary" :disabled="busy">保存</button><button type="button" class="btn-secondary" :disabled="busy" @click="editing=null">取消</button></div>
+      <fieldset class="form-section"><legend>基本信息</legend>
+        <label class="field">名称<input v-model="name" required maxlength="120" /></label>
+        <label class="field">匹配方式<select v-model="command.match"><option value="exact">关键词 + 参数</option><option value="regex">整条正文正则（捕获组作为参数）</option></select></label>
+        <label class="field">前缀<input v-model="command.prefix" maxlength="32" placeholder="可留空" /></label>
+        <label class="field">关键词 / 正则<input v-model="command.keyword" required maxlength="256" /></label>
+        <label v-if="command.match === 'exact'" class="field">别名<input v-model="aliases" placeholder="逗号或空格分隔" /></label>
+      </fieldset>
+      <fieldset class="form-section"><legend>适用范围与权限</legend>
+        <label class="field">权限<select v-model="command.permission"><option value="all">全员</option><option value="admin">群管理员或群主</option><option value="owner">仅群主</option><option value="custom">自定义身份</option></select></label>
+        <label v-if="command.permission === 'custom'" class="field">命令身份<select v-model="command.identityId" required><option value="">请选择</option><option v-for="i in identities" :key="i.id" :value="i.id">{{ i.name }}{{ i.enabled ? '' : '（停用）' }}</option></select></label>
+        <label class="field">适配器范围（不选为全部）<select v-model="command.adapterIds" multiple><option v-for="a in adapters" :key="a.id" :value="a.id">{{ a.name }}</option></select></label>
+        <label class="field">会话类型（不选为全部）<select v-model="command.peerTypes" multiple><option value="group">普通群</option><option value="channel">频道</option><option value="private">私聊</option></select></label>
+        <label class="field">会话 ID 范围<input v-model="peerIds" placeholder="逗号分隔，留空为全部；建议同时指定适配器" /></label>
+        <label class="field">用户 ID 范围<input v-model="userIds" placeholder="逗号分隔，留空为全部" /></label>
+      </fieldset>
+      <fieldset class="form-section"><legend>参数与限流</legend>
+        <label class="field">最少参数<input v-model.number="command.minArgs" type="number" min="0" max="32" required /></label>
+        <label class="field">最多参数<input v-model.number="command.maxArgs" type="number" :min="command.minArgs" max="32" required /></label>
+        <label class="field">用户冷却（秒）<input v-model.number="command.userCooldown" type="number" min="0" max="86400" required /></label>
+        <label class="field">会话冷却（秒）<input v-model.number="command.peerCooldown" type="number" min="0" max="86400" required /></label>
+        <label class="field">每适配器每分钟限额<input v-model.number="command.perMinute" type="number" min="1" max="600" required /></label>
+      </fieldset>
+      <fieldset class="form-section"><legend>回复内容</legend>
+        <label class="field command-wide">文本回复<textarea v-model="command.reply" required rows="4" maxlength="4000" /><small>变量：{sender}、{senderId}、{peerId}、{args}、{arg1}…；变量只进行文本替换。</small></label>
+      </fieldset>
+      <div class="form-actions"><label><input v-model="enabled" type="checkbox" /> 启用命令</label><div><button class="btn-primary" :disabled="busy">保存</button><button type="button" class="btn-secondary" :disabled="busy" @click="editing=null">取消</button></div></div>
     </form>
     <details class="panel command-section"><summary>命令身份管理</summary><p>每条成员规则指定适配器与平台；同一条中的用户和角色条件同时满足，多条规则任一满足即可。未知角色不会获得管理权限。</p>
       <article v-for="i in identities" :key="i.id" class="social-group"><b>{{ i.name }}</b><div class="social-actions"><button class="btn-secondary" :disabled="busy" @click="toggle(i)">{{ i.enabled ? '已启用' : '已停用' }}</button><button class="btn-secondary" :disabled="busy" @click="editIdentity(i)">编辑</button><button class="btn-secondary" :disabled="busy" @click="remove(i)">删除</button></div></article>

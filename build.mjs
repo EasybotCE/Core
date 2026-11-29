@@ -31,7 +31,12 @@ if (process.env.EASYBOT_SKIP_NPM_CI !== '1') {
 }
 run('构建前端', 'npm', ['run', 'build'], join(root, 'web'))
 // 将页面资源嵌入 Go 程序，避免运行目录缺失 web/dist 导致管理台不可用。
-cpSync(join(root, 'web', 'dist'), join(root, 'internal', 'webui', 'dist'), { recursive: true })
+// 先清理旧构建，避免历史 hash 资源被一并嵌入，保证发布包内容可复现。
+const embeddedDist = join(root, 'internal', 'webui', 'dist')
+rmSync(embeddedDist, { recursive: true, force: true })
+mkdirSync(embeddedDist, { recursive: true })
+cpSync(join(root, 'web', 'dist'), embeddedDist, { recursive: true })
+writeFileSync(join(embeddedDist, 'placeholder.txt'), '')
 mkdirSync(join(root, 'bin'), { recursive: true })
 const target = env.GOOS || (process.platform === 'win32' ? 'windows' : process.platform)
 const output = join('bin', target === 'windows' ? 'easybotce.exe' : 'easybotce')
