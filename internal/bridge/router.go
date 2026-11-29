@@ -72,6 +72,10 @@ func (r *Router) OnMinecraftChat(serverID string, packet SyncMessagePacket) {
 		if route.ServerID != serverID || !route.allowsMCToSocial() {
 			continue
 		}
+		group, err := r.db.SocialGroup(context.Background(), route.AdapterID, "group", route.GroupID)
+		if err != nil || !group.Enabled {
+			continue
+		}
 		text := render(route.MinecraftFmt, defaultMinecraft, map[string]string{
 			"server":  serverName,
 			"player":  packet.Player.PlayerName,
@@ -223,9 +227,9 @@ func render(template, fallback string, values map[string]string) string {
 	if strings.TrimSpace(template) == "" {
 		template = fallback
 	}
-	out := template
+	replacements := make([]string, 0, len(values)*2)
 	for key, value := range values {
-		out = strings.ReplaceAll(out, "{"+key+"}", value)
+		replacements = append(replacements, "{"+key+"}", value)
 	}
-	return strings.TrimSpace(out)
+	return strings.TrimSpace(strings.NewReplacer(replacements...).Replace(template))
 }

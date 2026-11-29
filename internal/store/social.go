@@ -32,6 +32,32 @@ func (s *Store) SocialGroups(ctx context.Context, adapterID string) ([]model.Soc
 	return items, rows.Err()
 }
 
+func (s *Store) commandReferences(ctx context.Context, id string) ([]model.SocialGroup, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT adapter_id,peer_type,peer_id,name,allowed_commands FROM social_groups WHERE allowed_commands IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	groups := []model.SocialGroup{}
+	for rows.Next() {
+		var g model.SocialGroup
+		var raw string
+		if err := rows.Scan(&g.AdapterID, &g.PeerType, &g.PeerID, &g.Name, &raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(raw), &g.AllowedCommands); err != nil {
+			return nil, err
+		}
+		for _, commandID := range g.AllowedCommands {
+			if commandID == id {
+				groups = append(groups, g)
+				break
+			}
+		}
+	}
+	return groups, rows.Err()
+}
+
 func (s *Store) SocialGroup(ctx context.Context, adapterID, peerType, peerID string) (model.SocialGroup, error) {
 	var g model.SocialGroup
 	var allowed sql.NullString

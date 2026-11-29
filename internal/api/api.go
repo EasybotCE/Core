@@ -64,7 +64,7 @@ func NewForListenerWithRuntimes(db *store.Store, logger *slog.Logger, logs *runt
 	}
 	s.adapterService = application.NewAdapters(db, adapterRuntime, logger)
 	s.socialService = application.NewSocialGroups(db, db, s.adapterService)
-	s.recordService = application.NewRecords(db)
+	s.recordService = application.NewRecords(db, bridgeRuntime)
 	s.serverService = application.NewServers(db, bridgeRuntime, logs.New("bridge"))
 	s.auth = application.NewAuth(db, password, userID)
 	var writer application.LogWriteController

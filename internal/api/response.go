@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"easybot/internal/adapter/onebot11"
 	"easybot/internal/application"
-	"easybot/internal/command"
+	"easybot/internal/model"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -21,9 +21,14 @@ func decode(w http.ResponseWriter, r *http.Request, target any) bool {
 }
 
 func writeStoreError(w http.ResponseWriter, err error) {
-	var validation *command.ValidationError
+	var dependency *model.RecordDependencyError
+	if errors.As(err, &dependency) {
+		writeJSON(w, http.StatusConflict, map[string]any{"code": "record_in_use", "message": dependency.Error(), "dependency": dependency})
+		return
+	}
+	var validation *application.ValidationError
 	if errors.As(err, &validation) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "validation_error", "field": validation.Field, "message": validation.Message})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "validation_error", "message": validation.Message})
 		return
 	}
 

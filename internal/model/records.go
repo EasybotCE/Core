@@ -3,6 +3,17 @@ package model
 
 import "time"
 
+// RecordDependencyError prevents deleting a command still used by a group.
+type RecordDependencyError struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+func (e *RecordDependencyError) Error() string {
+	return "请先从群组或频道的允许命令列表中移除此命令"
+}
+
 type Record struct {
 	ID        string    `json:"id"`
 	Kind      string    `json:"kind"`

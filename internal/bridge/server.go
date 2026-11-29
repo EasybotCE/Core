@@ -175,6 +175,9 @@ func (m *Manager) serve(conn *websocket.Conn, remoteAddr string) {
 		if m.session(s.serverID) != s {
 			return
 		}
+		if !m.sessionAuthorized(s) {
+			return
+		}
 		if !s.validateEnvelope(raw) {
 			m.markError(s, "协议帧无效、过期或重复")
 			m.closeWith(s, "协议帧无效、过期或重复")
@@ -296,8 +299,10 @@ func (m *Manager) handleFrame(s *session, raw []byte) {
 			RequireBinding bool   `json:"requireBinding"`
 			KickMessage    string `json:"kickMessage"`
 		}
-		if server, err := m.db.Get(context.Background(), "servers", s.serverID); err == nil {
-			_ = json.Unmarshal([]byte(server.Detail), &config)
+		server, err := m.db.Get(context.Background(), "servers", s.serverID)
+		if err != nil || !server.Enabled || json.Unmarshal([]byte(server.Detail), &config) != nil {
+			s.writeJSON(map[string]any{"op": OpCallBack, "callback_id": header.CallbackID, "kick": true, "kick_message": "服务器绑定配置暂时不可用，请稍后重试。"})
+			return
 		}
 		result := model.BindingJoinResult{}
 		if m.call.OnPlayerJoin != nil {
@@ -472,7 +477,7 @@ func (m *Manager) Status(serverID string) (Status, error) {
 // SendToChat broadcasts a line to every player on the server.
 func (m *Manager) SendToChat(serverID, text string) error {
 	s := m.session(serverID)
-	if s == nil {
+	if s == nil || !m.sessionAuthorized(s) {
 		return ErrServerOffline
 	}
 	return s.writeJSON(SendToChatPacket{
@@ -487,7 +492,7 @@ func (m *Manager) SendToChat(serverID, text string) error {
 // from the console.
 func (m *Manager) RunCommand(ctx context.Context, serverID, playerName, command string) ([]byte, error) {
 	s := m.session(serverID)
-	if s == nil {
+	if s == nil || !m.sessionAuthorized(s) {
 		return nil, ErrServerOffline
 	}
 	return s.call(ctx, RunCommandPacket{
@@ -512,7 +517,20 @@ func (m *Manager) DisconnectServer(serverID string) {
 	if s == nil {
 		return
 	}
-	m.closeWith(s, "令牌已轮换，请使用新令牌重新连接")
+	m.closeWith(s, "服务器配置或令牌已变更，请重新连接")
+}
+
+// Recheck persisted authorization so an in-flight handshake cannot restore a
+// session revoked by a concurrent configuration update or deletion.
+func (m *Manager) sessionAuthorized(s *session) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	record, err := m.db.Get(ctx, "servers", s.serverID)
+	if err == nil && record.Enabled && tokensEqual(ServerToken(record), s.token) {
+		return true
+	}
+	m.closeWith(s, "服务器授权已失效或暂时不可用")
+	return false
 }
 
 func (m *Manager) session(serverID string) *session {

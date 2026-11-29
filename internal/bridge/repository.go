@@ -11,4 +11,5 @@ type Repository interface {
 	Get(context.Context, string, string) (model.Record, error)
 	List(context.Context, string) ([]model.Record, error)
 	IsPlayerBound(context.Context, string) (bool, error)
+	SocialGroup(context.Context, string, string, string) (model.SocialGroup, error)
 }

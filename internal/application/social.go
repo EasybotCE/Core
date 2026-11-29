@@ -82,6 +82,10 @@ func (s *SocialGroups) Save(ctx context.Context, g model.SocialGroup) (model.Soc
 	}
 	for _, id := range g.AllowedCommands {
 		if _, err := s.records.Get(ctx, "commands", id); err != nil {
+			// Old orphan references must never prevent turning a conversation off.
+			if (!g.Enabled || !g.CommandsEnabled) && includes(old.AllowedCommands, id) {
+				continue
+			}
 			return g, &ValidationError{Message: "允许的命令不存在"}
 		}
 	}

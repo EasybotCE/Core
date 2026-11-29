@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import CommandDiagnostics from './components/CommandDiagnostics.vue'
 import type { Entry } from './models'
 const props = defineProps<{ adapters: Entry[]; api: <T>(path: string, init?: RequestInit) => Promise<T> }>()
 type Command = { keyword: string; aliases: string[]; prefix: string; match: string; reply: string; permission: string; identityId: string; adapterIds: string[]; peerTypes: string[]; peerIds: string[]; userIds: string[]; minArgs: number; maxArgs: number; userCooldown: number; peerCooldown: number; perMinute: number }
@@ -7,15 +8,19 @@ type Member = { adapterId: string; platform: string; userId: string; role: strin
 type Audit = { id: string; commandId: string; adapterId: string; peerType: string; peerId: string; senderId: string; eventId: string; state: string; reason: string; durationMs: number; updatedAt: string }
 type Decision = { matched: boolean; allowed: boolean; reason: string; args: string[]; reply?: string }
 const items = ref<Entry[]>([]), identities = ref<Entry[]>([]), audits = ref<Audit[]>([]), busy = ref(false), error = ref(''), notice = ref('')
+const legacyPreviews = ref<Entry[]>([])
 const editing = ref<string | null>(null), name = ref(''), enabled = ref(true), command = ref<Command>(defaults()), aliases = ref(''), peerIds = ref(''), userIds = ref('')
 const identityID = ref(''), identityName = ref(''), identityEnabled = ref(true), members = ref<Member[]>([])
 const simulation = ref({ commandId: '', adapterId: '', platform: 'qq', messageType: 'group', peerId: '', senderId: '', senderName: '测试用户', senderRole: 'unknown', content: '' }), decision = ref<Decision | null>(null)
+const diagnosticEvent = computed(() => ({ ...simulation.value, platform: platformOf(simulation.value.adapterId), type: 'message' }))
+watch([simulation, command, enabled], () => { decision.value = null }, { deep: true })
 function defaults(): Command { return { keyword: '', aliases: [], prefix: '/', match: 'exact', reply: '', permission: 'all', identityId: '', adapterIds: [], peerTypes: [], peerIds: [], userIds: [], minArgs: 0, maxArgs: 0, userCooldown: 3, peerCooldown: 1, perMinute: 30 } }
 function split(s: string) { return s.split(/[\s,，]+/).filter(Boolean) }
 function platformOf(id: string) { try { return JSON.parse(props.adapters.find(a => a.id === id)?.detail || '{}').adapterType === 'QQBot' ? 'qqbot' : 'qq' } catch { return 'qq' } }
 async function load() {
   const [commands, roles, history] = await Promise.all([props.api<Entry[]>('/api/v1/records?kind=commands'), props.api<Entry[]>('/api/v1/records?kind=command-identities'), props.api<Audit[]>('/api/v1/commands/audit')])
-  items.value = commands.filter(item => { try { return !("schemaVersion" in JSON.parse(item.detail)) } catch { return true } }); identities.value = roles; audits.value = history
+  const isPreview = (item: Entry) => { try { return 'schemaVersion' in JSON.parse(item.detail) } catch { return false } }
+  items.value = commands.filter(item => !isPreview(item)); legacyPreviews.value = commands.filter(isPreview); identities.value = roles; audits.value = history
 }
 async function run(action: () => Promise<void>) { if (busy.value) return; busy.value = true; error.value = ''; notice.value = ''; try { await action() } catch (e) { error.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false } }
 function edit(item?: Entry) {
@@ -32,10 +37,16 @@ function editIdentity(item?: Entry) { try { identityID.value = item?.id || ''; i
 function addMember() { const id = props.adapters[0]?.id || ''; members.value.push({ adapterId: id, platform: platformOf(id), userId: '', role: '' }) }
 async function saveIdentity() { await run(async () => { await props.api(identityID.value ? `/api/v1/records/command-identities/${identityID.value}` : '/api/v1/records', { method: identityID.value ? 'PUT' : 'POST', body: JSON.stringify({ kind: 'command-identities', name: identityName.value, enabled: identityEnabled.value, detail: JSON.stringify({ members: members.value }) }) }); editIdentity(); await load(); notice.value = '命令身份已保存，立即生效。' }) }
 async function simulate() { decision.value = null; await run(async () => { decision.value = await props.api<Decision>(`/api/v1/commands/${simulation.value.commandId}/simulate`, { method: 'POST', body: JSON.stringify({ ...simulation.value, platform: platformOf(simulation.value.adapterId), type: 'message' }) }) }) }
+async function simulateDraft() { decision.value = null; await run(async () => {
+  const detail = JSON.stringify({ ...command.value, aliases: split(aliases.value), peerIds: split(peerIds.value), userIds: split(userIds.value) })
+  const result = await props.api<{ result: Decision }>('/api/v1/commands/simulate', { method: 'POST', body: JSON.stringify({ detail, enabled: enabled.value, event: diagnosticEvent.value }) })
+  decision.value = result.result
+}) }
 onMounted(() => { void run(load) })
 </script>
 <template>
   <section class="social-settings command-settings">
+    <details v-if="legacyPreviews.length" class="panel"><summary>旧版预览数据（{{ legacyPreviews.length }}）</summary><p>这些配置保留原始数据，但不参与命令运行或冲突诊断。请使用文本命令表单手动重新配置。</p><article v-for="item in legacyPreviews" :key="item.id"><b>{{ item.name }}</b><pre>{{ item.detail }}</pre><button class="btn-secondary" :disabled="busy" @click="remove(item)">删除旧预览</button></article></details>
     <header><h1>文本命令与权限</h1><p>支持关键词、别名、RE2 正则及原会话回复。规则按 ID 排序，首个匹配命令处理后即停止。游戏命令和绑定权限暂未开放。</p></header>
     <p v-if="error" class="social-error" role="alert">{{ error }}</p><p v-if="notice" role="status">{{ notice }}</p>
     <div class="social-actions"><button class="btn-primary" :disabled="busy" @click="edit()">新建命令</button><button class="btn-secondary" :disabled="busy" @click="run(load)">刷新配置与审计</button></div>
@@ -62,7 +73,7 @@ onMounted(() => { void run(load) })
     <details class="panel command-section"><summary>模拟解析（不会发送消息或消耗冷却）</summary><form class="command-form" @submit.prevent="simulate">
       <label class="field">命令<select v-model="simulation.commandId" required><option value="">请选择</option><option v-for="c in items" :key="c.id" :value="c.id">{{ c.name }}</option></select></label><label class="field">适配器<select v-model="simulation.adapterId" required><option value="">请选择</option><option v-for="a in adapters" :key="a.id" :value="a.id">{{ a.name }}</option></select></label>
       <label class="field">会话类型<select v-model="simulation.messageType"><option value="group">普通群</option><option value="channel">频道</option><option value="private">私聊</option></select></label><label class="field">会话 ID<input v-model="simulation.peerId" required /></label><label class="field">用户 ID<input v-model="simulation.senderId" required /></label><label class="field">角色<select v-model="simulation.senderRole"><option value="unknown">未知</option><option value="member">普通成员</option><option value="admin">管理员</option><option value="owner">群主</option></select></label><label class="field command-wide">消息正文<input v-model="simulation.content" required maxlength="8192" /></label><button class="btn-primary" :disabled="busy">模拟解析</button>
-    </form><div v-if="decision" role="status"><p>匹配：{{ decision.matched ? '是' : '否' }} · 授权：{{ decision.allowed ? '通过' : '拒绝' }} · {{ decision.reason }}</p><p>参数：{{ decision.args.join(' | ') }}</p><pre>{{ decision.reply }}</pre><small>此结果仅检查配置、范围、参数与权限，不代表真实平台已送达；实际执行还受冷却、限流与并发限制。</small></div></details>
+    </form><button v-if="editing !== null" type="button" class="btn-secondary" :disabled="busy" @click="simulateDraft">使用上述事件模拟当前编辑草稿</button><div v-if="decision" role="status"><p>匹配：{{ decision.matched ? '是' : '否' }} · 授权：{{ decision.allowed ? '通过' : '拒绝' }} · {{ decision.reason }}</p><p>参数：{{ decision.args.join(' | ') }}</p><pre>{{ decision.reply }}</pre><small>此结果仅检查配置、范围、参数与权限，不代表真实平台已送达；实际执行还受冷却、限流与并发限制。</small></div><CommandDiagnostics :api="api" :event="diagnosticEvent" :revision="items.map(item => item.id + item.updatedAt).join(',') + identities.map(item => item.id + item.updatedAt).join(',')" /></details>
     <details class="panel command-section"><summary>最近 200 条命令审计</summary><p>accepted 表示平台接受；reserved 表示执行被中断，发送结果未知，系统不会自动重发。</p><div class="command-audit"><article v-for="a in audits" :key="a.id"><b>{{ items.find(c=>c.id===a.commandId)?.name || a.commandId }} · {{ a.state }}</b><p>{{ a.reason }} · {{ a.durationMs }} ms · {{ new Date(a.updatedAt).toLocaleString('zh-CN') }}</p><small>{{ a.adapterId }} / {{ a.peerType }} / {{ a.peerId }} · 用户 {{ a.senderId }} · 事件 {{ a.eventId }}</small></article></div><p v-if="!audits.length">暂无执行记录。</p></details>
   </section>
 </template>
