@@ -4,7 +4,7 @@ EasybotCE 的主程序，使用 Go 提供管理 API、Vue 3 提供网页管理�
 
 ## 文档导航
 
-- 开发：[开发说明](docs/开发说明.md) · [网页管理台说明](web/README.md) · [项目结构检查](docs/项目结构检查.md)
+- 开发：[开发说明](docs/开发说明.md) · [API 调用手册](docs/API_CALLS.md) · [网页管理台说明](web/README.md) · [项目结构检查](docs/项目结构检查.md)
 - 规划：[原始重建规划](docs/PLAN.md) · [后续开发计划](docs/REMAINING_PLAN.md)
 - 协作：[贡献规范](CONTRIBUTING.md) · [署名说明](AUTHORS.md) · [许可证](LICENSE)
 
@@ -78,4 +78,4 @@ node build.mjs
 
 ### Minecraft Bridge
 
-Core 提供独立 Bridge WebSocket 服务端（默认端口 26991），不包含 Minecraft 插件本体。可使用授权范围内已有的 EasyBot 插件连接；协议兼容、安全开关、TLS 和真实验收边界见 [`docs/BRIDGE_MCDR.md`](docs/BRIDGE_MCDR.md)。
+Core 提供独立 Bridge WebSocket 服务端（默认端口 26991），不包含 Minecraft 插件本体。可使用授权范围内已有的 EasyBot 插件连接；HTTP 管理 API、Bridge v2 帧协议、操作字段及验证边界见[API 调用手册](docs/API_CALLS.md)，部署提示见 [`docs/BRIDGE_MCDR.md`](docs/BRIDGE_MCDR.md)。

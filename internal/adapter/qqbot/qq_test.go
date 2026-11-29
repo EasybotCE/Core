@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,47 @@ func TestParseQQConfigDefaultsAndValidation(t *testing.T) {
 	}
 	if _, err := ParseQQConfig(json.RawMessage(`{"AppID":"app","AppSecret":"secret","HeartbeatInterval":10}`)); err != nil {
 		t.Fatalf("invalid low heartbeat should use safe default: %v", err)
+	}
+}
+
+func TestQQErrorDetailsPreservePlatformReasonWithoutSecrets(t *testing.T) {
+	for _, status := range []int{400, 401, 403, 429, 502} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Tps-Trace-Id", "trace-123")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"code":304023,"message":"message rejected credential-one credential-two password=hidden","access_token":"must-not-expose"}`))
+			}))
+			defer server.Close()
+			r := NewQQRuntime("test", QQConfig{AppSecret: "credential-one"}, nil)
+			r.token = "credential-two"
+			err := r.request(context.Background(), http.MethodPost, server.URL, nil, nil, "")
+			if err == nil {
+				t.Fatal("expected rejection")
+			}
+			for _, want := range []string{"304023", "message rejected", "trace-123"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("missing %q: %v", want, err)
+				}
+			}
+			for _, secret := range []string{"credential-one", "credential-two", "hidden", "must-not-expose"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Fatalf("secret exposed: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestQQErrorDetailsIgnoreHTMLAndBoundText(t *testing.T) {
+	r := NewQQRuntime("test", QQConfig{}, nil)
+	if got := r.responseErrorDetail([]byte("<html>internal proxy diagnostics</html>"), ""); got != "" {
+		t.Fatalf("unexpected raw body: %s", got)
+	}
+	data, _ := json.Marshal(map[string]any{"code": "bad_request", "message": strings.Repeat("错", 2000) + "\nend"})
+	got := r.responseErrorDetail(data, "trace\nline")
+	if len([]rune(got)) > 700 || strings.Contains(got, "\n") || !strings.Contains(got, "bad_request") {
+		t.Fatalf("unbounded or invalid diagnostic: %s", got)
 	}
 }
 

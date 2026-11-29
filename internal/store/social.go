@@ -10,7 +10,7 @@ import (
 )
 
 func (s *Store) SocialGroups(ctx context.Context, adapterID string) ([]model.SocialGroup, error) {
-	rows, err := s.db.QueryContext(ctx, s.query(`SELECT adapter_id,peer_type,peer_id,name,enabled,commands_enabled,updated_at,allowed_commands FROM social_groups WHERE adapter_id=? ORDER BY peer_type,peer_id`), adapterID)
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT adapter_id,peer_type,peer_id,name,enabled,commands_enabled,updated_at,allowed_commands,activation_blocked FROM social_groups WHERE adapter_id=? ORDER BY peer_type,peer_id`), adapterID)
 	if err != nil {
 		return nil, err
 	}
@@ -19,7 +19,7 @@ func (s *Store) SocialGroups(ctx context.Context, adapterID string) ([]model.Soc
 	for rows.Next() {
 		var g model.SocialGroup
 		var allowed sql.NullString
-		if err := rows.Scan(&g.AdapterID, &g.PeerType, &g.PeerID, &g.Name, &g.Enabled, &g.CommandsEnabled, &g.UpdatedAt, &allowed); err != nil {
+		if err := rows.Scan(&g.AdapterID, &g.PeerType, &g.PeerID, &g.Name, &g.Enabled, &g.CommandsEnabled, &g.UpdatedAt, &allowed, &g.ActivationBlocked); err != nil {
 			return nil, err
 		}
 		if allowed.Valid {
@@ -61,7 +61,7 @@ func (s *Store) commandReferences(ctx context.Context, id string) ([]model.Socia
 func (s *Store) SocialGroup(ctx context.Context, adapterID, peerType, peerID string) (model.SocialGroup, error) {
 	var g model.SocialGroup
 	var allowed sql.NullString
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT adapter_id,peer_type,peer_id,name,enabled,commands_enabled,updated_at,allowed_commands FROM social_groups WHERE adapter_id=? AND peer_type=? AND peer_id=?`), adapterID, peerType, peerID).Scan(&g.AdapterID, &g.PeerType, &g.PeerID, &g.Name, &g.Enabled, &g.CommandsEnabled, &g.UpdatedAt, &allowed)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT adapter_id,peer_type,peer_id,name,enabled,commands_enabled,updated_at,allowed_commands,activation_blocked FROM social_groups WHERE adapter_id=? AND peer_type=? AND peer_id=?`), adapterID, peerType, peerID).Scan(&g.AdapterID, &g.PeerType, &g.PeerID, &g.Name, &g.Enabled, &g.CommandsEnabled, &g.UpdatedAt, &allowed, &g.ActivationBlocked)
 	if err == nil && allowed.Valid {
 		err = json.Unmarshal([]byte(allowed.String), &g.AllowedCommands)
 	}
@@ -86,7 +86,7 @@ func (s *Store) SaveSocialGroup(ctx context.Context, g model.SocialGroup) (model
 		return g, err
 	}
 	allowedJSON, _ := json.Marshal(g.AllowedCommands)
-	_, err := s.db.ExecContext(ctx, s.query(`UPDATE social_groups SET name=?,enabled=?,commands_enabled=?,updated_at=?,allowed_commands=? WHERE adapter_id=? AND peer_type=? AND peer_id=?`), g.Name, g.Enabled, g.CommandsEnabled, time.Now().UTC(), string(allowedJSON), g.AdapterID, g.PeerType, g.PeerID)
+	_, err := s.db.ExecContext(ctx, s.query(`UPDATE social_groups SET name=?,enabled=?,commands_enabled=?,updated_at=?,allowed_commands=?,activation_blocked=? WHERE adapter_id=? AND peer_type=? AND peer_id=?`), g.Name, g.Enabled, g.CommandsEnabled, time.Now().UTC(), string(allowedJSON), !g.Enabled, g.AdapterID, g.PeerType, g.PeerID)
 	if err != nil {
 		return g, err
 	}

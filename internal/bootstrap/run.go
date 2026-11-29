@@ -127,6 +127,7 @@ func Run() (code int) {
 	handlers := events.New(ctx, db, application.NewBindings(db), logs.New("adapter"), bridgeLogger)
 	handlers.SetSocialPipeline(events.NewSocialPipeline(db), nil)
 	adapters := onebot11.NewManager(ctx, db, handlers.OnSocialEvent)
+	adapters.SetLogger(logs.New("adapter"))
 	commands := application.NewCommands(db, adapters, logs.New("commands"))
 	handlers.SetSocialProcessor(func(e onebot11.Event) error { return commands.Handle(ctx, e) })
 	adapters.SetProcessor(handlers.ProcessSocialEvent)

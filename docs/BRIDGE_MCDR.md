@@ -1,5 +1,7 @@
 # EasyBotCE Minecraft Bridge（Core 服务端）
 
+API 调用、v2 握手帧、插件与 Core 的操作字段、HTTP 管理接口及验证边界已整理在[《EasyBotCE API 调用手册》](API_CALLS.md)。本页保留部署提示与快速边界说明。
+
 本仓库实现的是 Go Bridge 服务端，不实现、不打包 Minecraft 插件本体。Minecraft 插件由使用方从已授权的 EasyBot 插件项目单独构建和部署；Core 仓库不复制插件源码、反编译源码或二进制。
 
 ## Core 端配置

@@ -5,9 +5,116 @@ import (
 	"database/sql"
 	"easybot/internal/adapter/types"
 	"easybot/internal/model"
+	"easybot/internal/store"
+	"path/filepath"
 	"testing"
 	"time"
 )
+
+type activationSender struct {
+	senderStub
+	references []string
+}
+
+func (s *activationSender) SendReply(ctx context.Context, a, k, p, text, reference string) (string, error) {
+	s.references = append(s.references, reference)
+	return s.Send(ctx, a, k, p, text)
+}
+
+func TestQQGroupActivationPersistsBeforeConsumersAndReplies(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(filepath.Join(t.TempDir(), "activation.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Use a real stored adapter so new groups follow the normal foreign-key scope.
+	a, err := db.Save(ctx, model.Record{Kind: "adapters", Name: "QQ", Detail: `{}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, _, _, router := newService(t)
+	sender := &activationSender{}
+	s.Connect(sender, router)
+	s.SetSocialPipeline(NewSocialPipeline(db), nil)
+	processed := 0
+	s.SetSocialProcessor(func(types.Event) error { processed++; return nil })
+	e := types.Event{Mentioned: true, ID: "activation", MessageID: "source", Platform: "qqbot", SubType: "GROUP_AT_MESSAGE_CREATE", Type: "message", MessageType: "group", PeerID: "observed-openid", SenderID: "member", Content: " 启用 "}
+	if err := s.ProcessSocialEvent(a.ID, e); err != nil {
+		t.Fatal(err)
+	}
+	g, err := db.SocialGroup(ctx, a.ID, "group", e.PeerID)
+	if err != nil || !g.Enabled || !g.CommandsEnabled {
+		t.Fatalf("activation not persisted: %+v %v", g, err)
+	}
+	if len(sender.references) != 1 || sender.references[0] != "source" || processed != 0 || len(router.social) != 0 {
+		t.Fatal("activation must reply to source without business consumers")
+	}
+	if err := s.ProcessSocialEvent(a.ID, e); err != nil || len(sender.references) != 1 {
+		t.Fatal("duplicate activation replied twice")
+	}
+	g.Name, g.AllowedCommands = "自定义群名", []string{"keep-command"}
+	g.Enabled, g.CommandsEnabled = false, false
+	if _, err := db.SaveSocialGroup(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	e.ID, e.MessageID = "activation-2", "source-2"
+	if err := s.ProcessSocialEvent(a.ID, e); err != nil {
+		t.Fatal(err)
+	}
+	g, _ = db.SocialGroup(ctx, a.ID, "group", e.PeerID)
+	if g.Name != "自定义群名" || len(g.AllowedCommands) != 1 || g.AllowedCommands[0] != "keep-command" {
+		t.Fatal("activation overwrote preferences")
+	}
+	if g.Enabled || !g.ActivationBlocked {
+		t.Fatal("group command overrode administrator disable")
+	}
+	g.Enabled = true
+	if _, err := db.SaveSocialGroup(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	e.ID, e.Content = "normal", "hello"
+	if err := s.ProcessSocialEvent(a.ID, e); err != nil || processed != 1 {
+		t.Fatal("enabled group cannot process subsequent messages")
+	}
+}
+
+func TestGroupActivationRequiresQQGroupAtEvent(t *testing.T) {
+	base := types.Event{ID: "activation", Mentioned: true, Platform: "qqbot", SubType: "GROUP_AT_MESSAGE_CREATE", Type: "message", MessageType: "group", PeerID: "g", SenderID: "u", Content: "启用"}
+	for _, mutate := range []func(*types.Event){
+		func(e *types.Event) { e.MessageType = "private" },
+		func(e *types.Event) { e.Platform = "onebot11" },
+		func(e *types.Event) { e.SubType = "MESSAGE_CREATE" },
+		func(e *types.Event) { e.IsBot = true },
+		func(e *types.Event) { e.SelfID = "u" },
+		func(e *types.Event) { e.Content = "启用其他功能" },
+		func(e *types.Event) { e.Mentioned = false },
+		func(e *types.Event) { e.ID = "" },
+	} {
+		e := base
+		mutate(&e)
+		if isGroupActivation(e) {
+			t.Fatalf("unexpected activation: %+v", e)
+		}
+	}
+}
+
+func TestGeneralQQGroupActivationRequiresMention(t *testing.T) {
+	e := types.Event{ID: "activation", Platform: "qqbot", SubType: "GROUP_MESSAGE_CREATE", Type: "message", MessageType: "group", PeerID: "g", SenderID: "u", Content: " 启用 "}
+	if isGroupActivation(e) {
+		t.Fatal("plain activation text must not enable a group")
+	}
+	e.Mentioned = true
+	if !isGroupActivation(e) {
+		t.Fatal("verified self mention must enable group")
+	}
+	for _, text := range []string{"请启用", "启用其他功能", "启用 now", ""} {
+		e.Content = text
+		if isGroupActivation(e) {
+			t.Fatalf("unexpected activation: %q", text)
+		}
+	}
+}
 
 type policyStub struct{ groups map[string]model.SocialGroup }
 

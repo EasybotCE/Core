@@ -1,15 +1,30 @@
 package qqbot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"github.com/gorilla/websocket"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestQQEventDiagnosticsIncludeUnknownTypesWithoutMessageBody(t *testing.T) {
+	var output bytes.Buffer
+	r := NewQQRuntime("adapter-test", QQConfig{Mode: "gateway"}, nil)
+	r.SetLogger(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	if err := r.dispatch("FUTURE_EVENT", json.RawMessage(`{"content":"private message must not be logged"}`)); err != nil {
+		t.Fatal(err)
+	}
+	got := output.String()
+	if !strings.Contains(got, "FUTURE_EVENT") || !strings.Contains(got, "adapter-test") || !strings.Contains(got, "gateway") || !strings.Contains(got, "尚未处理") || strings.Contains(got, "private message") {
+		t.Fatal(got)
+	}
+}
 
 func TestOfficialMessageIdentitiesAndConversationTypes(t *testing.T) {
 	cases := []struct{ kind, raw, typ, peer, sender string }{
@@ -40,6 +55,90 @@ func TestChannelAtCommandStripsOnlyLeadingMention(t *testing.T) {
 		t.Fatal(got.Content)
 	}
 }
+
+func TestGroupActivationMentionNormalization(t *testing.T) {
+	for _, content := range []string{" 启用 ", "<@!123> 启用", "<@123> 启用"} {
+		var got Event
+		r := NewQQRuntime("a", QQConfig{}, func(e Event) { got = e })
+		raw, _ := json.Marshal(map[string]any{"id": "source", "content": content, "group_openid": "real-group", "author": map[string]string{"member_openid": "member"}})
+		if err := r.dispatch("GROUP_AT_MESSAGE_CREATE", raw); err != nil {
+			t.Fatal(err)
+		}
+		if got.Content != "启用" || got.PeerID != "real-group" || got.MessageID != "source" || got.SubType != "GROUP_AT_MESSAGE_CREATE" {
+			t.Fatalf("invalid activation event: %+v", got)
+		}
+	}
+}
+
+func TestGeneralGroupMessageMentionDetection(t *testing.T) {
+	for _, tc := range []struct {
+		content  string
+		mentions []map[string]string
+		want     bool
+	}{
+		{"<@!123> 启用", nil, true},
+		{"<@456> 启用", nil, true},
+		{"启用", []map[string]string{{"id": "123"}}, true},
+		{"启用", nil, false},
+		{"<@999> 启用", []map[string]string{{"id": "999"}}, false},
+	} {
+		var got Event
+		r := NewQQRuntime("a", QQConfig{AppID: "456"}, func(e Event) { got = e })
+		r.status.SelfID = "123"
+		raw, _ := json.Marshal(map[string]any{"id": "m", "content": tc.content, "mentions": tc.mentions, "group_openid": "g", "author": map[string]string{"member_openid": "u"}})
+		if err := r.dispatch("GROUP_MESSAGE_CREATE", raw); err != nil {
+			t.Fatal(err)
+		}
+		if got.Type != "message" || got.PeerID != "g" || got.Mentioned != tc.want || (tc.want && got.Content != "启用") {
+			t.Fatalf("event: %+v", got)
+		}
+	}
+}
+
+func TestGeneralGroupMessageAuthorIDFallback(t *testing.T) {
+	for _, author := range []map[string]string{{"id": "general-member"}, {"id": "legacy-id", "member_openid": "preferred-member"}} {
+		var got Event
+		r := NewQQRuntime("a", QQConfig{}, func(e Event) { got = e })
+		raw, _ := json.Marshal(map[string]any{"id": "m", "content": "启用", "group_openid": "g", "author": author})
+		if err := r.dispatch("GROUP_MESSAGE_CREATE", raw); err != nil {
+			t.Fatal(err)
+		}
+		want := author["member_openid"]
+		if want == "" {
+			want = author["id"]
+		}
+		if got.SenderID != want {
+			t.Fatalf("sender=%q want=%q", got.SenderID, want)
+		}
+	}
+}
+
+func TestObservedOpaqueGroupMentionActivation(t *testing.T) {
+	const own = "896A8B072B0CBB44EDB4DA5F0EDCF6B6"
+	for _, tc := range []struct {
+		text, want string
+		mentioned  bool
+	}{
+		{"<@" + own + "> 启用", "启用", true},
+		{"<@!" + own + "> /hi", "/hi", true},
+		{"<@" + own + "> /hi <@999>", "/hi <@999>", true},
+		{"<@999> 启用", "<@999> 启用", false},
+		{"启用", "启用", false},
+		{"/hi <@" + own + ">", "/hi <@" + own + ">", false},
+	} {
+		var got Event
+		r := NewQQRuntime("a", QQConfig{AppID: "app", BotOpenID: own}, func(e Event) { got = e })
+		r.status.SelfID = "2134984090818112598"
+		raw, _ := json.Marshal(map[string]any{"id": "m", "content": tc.text, "group_openid": "g", "author": map[string]string{"member_openid": "member"}})
+		if err := r.dispatch("GROUP_MESSAGE_CREATE", raw); err != nil {
+			t.Fatal(err)
+		}
+		if got.Content != tc.want || got.Mentioned != tc.mentioned || got.OriginalContent != tc.text {
+			t.Fatalf("unexpected normalization: %+v", got)
+		}
+	}
+}
+
 func TestQQGatewayDiscoveryAndReplyProtocol(t *testing.T) {
 	events := make(chan Event, 2)
 	sent := make(chan map[string]any, 3)
