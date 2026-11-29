@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+
 	"database/sql"
+	"easybot/internal/model"
 	"errors"
 	"strings"
 	"time"
@@ -13,22 +15,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-type Record struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"`
-	Name      string    `json:"name"`
-	Detail    string    `json:"detail"`
-	Enabled   bool      `json:"enabled"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
-}
+// Record and Kinds remain aliases for existing storage callers.
+type Record = model.Record
 
-var Kinds = map[string]bool{
-	"adapters": true, "servers": true, "players": true, "social-accounts": true,
-	"groups": true, "whitelist": true, "blacklist": true, "commands": true,
-	"ai-providers": true, "image-templates": true, "plugins": true, "settings": true,
-	"sync-rules": true, "chat-images": true, "placeholders": true, "player-statistics": true, "skins": true,
-}
+var Kinds = model.Kinds
 
 func (s *Store) Get(ctx context.Context, kind, id string) (Record, error) {
 	var item Record
@@ -87,6 +77,31 @@ func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
 }
 
 func (s *Store) Delete(ctx context.Context, kind, id string) error {
+	if kind == "adapters" {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		result, err := tx.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind=? AND id=?`), kind, id)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return sql.ErrNoRows
+		}
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM social_groups WHERE adapter_id=?`), id); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM social_inbox WHERE adapter_id=?`), id); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	result, err := s.db.ExecContext(ctx, s.query(`DELETE FROM records WHERE kind=? AND id=?`), kind, id)
 	if err != nil {
 		return err

@@ -1,0 +1,54 @@
+package store
+
+import "context"
+
+// MySQL DDL commits implicitly. Check the column so an interrupted migration
+// can resume after ALTER succeeded but before its version receipt was written.
+func (s *Store) socialAllowedColumn(ctx context.Context) (bool, error) {
+	if s.dialect == "sqlite" {
+		rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(social_groups)`)
+		if err != nil {
+			return false, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, typ string
+			var value any
+			if err = rows.Scan(&cid, &name, &typ, &notnull, &value, &pk); err != nil {
+				return false, err
+			}
+			if name == "allowed_commands" {
+				return true, nil
+			}
+		}
+		return false, rows.Err()
+	}
+	query := `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='social_groups' AND column_name='allowed_commands'`
+	if s.dialect == "mysql" {
+		query = `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='social_groups' AND column_name='allowed_commands'`
+	}
+	var n int
+	err := s.db.QueryRowContext(ctx, query).Scan(&n)
+	return n > 0, err
+}
+func (s *Store) socialIndexes(ctx context.Context) error {
+	for _, index := range []struct{ name, table, columns string }{{"idx_social_inbox_pending", "social_inbox", "adapter_id,finished,created_at"}, {"idx_social_inbox_expiry", "social_inbox", "finished,updated_at"}, {"idx_command_audit_time", "command_executions", "updated_at"}} {
+		query := "CREATE INDEX IF NOT EXISTS " + index.name + " ON " + index.table + "(" + index.columns + ")"
+		if s.dialect == "mysql" {
+			var n int
+			err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?`, index.table, index.name).Scan(&n)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				continue
+			}
+			query = "CREATE INDEX " + index.name + " ON " + index.table + "(" + index.columns + ")"
+		}
+		if _, err := s.db.ExecContext(ctx, query); err != nil {
+			return err
+		}
+	}
+	return nil
+}
