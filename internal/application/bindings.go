@@ -18,6 +18,8 @@ type BindingRepository interface {
 	ListBindings(context.Context) ([]model.Binding, error)
 	DeleteBinding(context.Context, string) error
 	BindingAudit(context.Context, int) ([]map[string]any, error)
+	MaxPlayersPerAccount(context.Context) (int, error)
+	SetMaxPlayersPerAccount(context.Context, int) (int, error)
 }
 
 var (
@@ -128,4 +130,36 @@ func (s *Bindings) Delete(ctx context.Context, id string) error {
 }
 func (s *Bindings) Audit(ctx context.Context, limit int) ([]map[string]any, error) {
 	return s.repository.BindingAudit(ctx, limit)
+}
+
+// BindingSettings 是管理台可调整的绑定策略。
+type BindingSettings struct {
+	MaxPlayersPerAccount int `json:"maxPlayersPerAccount"`
+	MinPlayersPerAccount int `json:"minPlayersPerAccount"`
+	MaxPlayersLimit      int `json:"maxPlayersLimit"`
+}
+
+func (s *Bindings) Settings(ctx context.Context) (BindingSettings, error) {
+	value, err := s.repository.MaxPlayersPerAccount(ctx)
+	if err != nil {
+		return BindingSettings{}, err
+	}
+	return BindingSettings{
+		MaxPlayersPerAccount: value,
+		MinPlayersPerAccount: model.MinPlayersPerAccount,
+		MaxPlayersLimit:      model.MaxPlayersPerAccount,
+	}, nil
+}
+
+// UpdateSettings 收敛并保存上限；越界输入会被夹到允许区间而不是报错。
+func (s *Bindings) UpdateSettings(ctx context.Context, maxPlayers int) (BindingSettings, error) {
+	value, err := s.repository.SetMaxPlayersPerAccount(ctx, maxPlayers)
+	if err != nil {
+		return BindingSettings{}, err
+	}
+	return BindingSettings{
+		MaxPlayersPerAccount: value,
+		MinPlayersPerAccount: model.MinPlayersPerAccount,
+		MaxPlayersLimit:      model.MaxPlayersPerAccount,
+	}, nil
 }

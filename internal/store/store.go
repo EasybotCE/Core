@@ -376,6 +376,28 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	if version < 12 {
+		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS binding_settings (
+            id INTEGER PRIMARY KEY, max_players_per_account INTEGER NOT NULL,
+            updated_at TIMESTAMP NOT NULL)`); err != nil {
+			return err
+		}
+		// 单行表：id 固定为 1，首次升级时写入默认上限（2）。
+		seed := `INSERT INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,2,?)`
+		if s.dialect == "sqlite" {
+			seed = `INSERT OR IGNORE INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,2,?)`
+		} else if s.dialect == "mysql" {
+			seed = `INSERT IGNORE INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,2,?)`
+		} else {
+			seed = `INSERT INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,2,?) ON CONFLICT(id) DO NOTHING`
+		}
+		if _, err := s.db.ExecContext(ctx, s.query(seed), time.Now().UTC()); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 12, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -38,6 +38,12 @@ func (*bindingRepositoryStub) DeleteBinding(context.Context, string) error      
 func (*bindingRepositoryStub) BindingAudit(context.Context, int) ([]map[string]any, error) {
 	return nil, nil
 }
+func (*bindingRepositoryStub) MaxPlayersPerAccount(context.Context) (int, error) {
+	return model.DefaultMaxPlayersPerAccount, nil
+}
+func (*bindingRepositoryStub) SetMaxPlayersPerAccount(_ context.Context, value int) (int, error) {
+	return model.ClampPlayersPerAccount(value), nil
+}
 
 func TestCreateChallengeDefaults(t *testing.T) {
 	repository := &bindingRepositoryStub{}

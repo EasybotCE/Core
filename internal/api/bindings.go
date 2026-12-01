@@ -84,3 +84,27 @@ func (s *server) bindingAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, items)
 }
+
+func (s *server) bindingSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.bindings.Settings(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"message": "binding settings query failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, settings)
+}
+
+func (s *server) updateBindingSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		MaxPlayersPerAccount int `json:"maxPlayersPerAccount"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	settings, err := s.bindings.UpdateSettings(r.Context(), body.MaxPlayersPerAccount)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"message": "binding settings update failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, settings)
+}

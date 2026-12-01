@@ -79,8 +79,8 @@ func TestSchemaMigrationIsRecorded(t *testing.T) {
 	if err := db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 11 {
-		t.Fatalf("expected schema version 11, got %d", version)
+	if version != 12 {
+		t.Fatalf("expected schema version 12, got %d", version)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestSchemaMigrationIsRecorded(t *testing.T) {
 		t.Fatalf("reopening migrated database: %v", err)
 	}
 	defer db.Close()
-	if err := db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 11 {
+	if err := db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 12 {
 		t.Fatalf("repeated startup changed migration version to %d, error %v", version, err)
 	}
 }

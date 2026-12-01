@@ -79,14 +79,14 @@ func TestBindingChallengeConcurrentConsumeOnlyOnce(t *testing.T) {
 	}
 }
 
-func TestSocialAccountCanBindAtMostFourPlayersAndChallengeIsNotGroupLocked(t *testing.T) {
+func TestSocialAccountCanBindAtMostDefaultPlayersAndChallengeIsNotGroupLocked(t *testing.T) {
 	db, err := Open(t.TempDir() + "/limit.db")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	ctx := context.Background()
-	for i := 1; i <= 4; i++ {
+	for i := 1; i <= 2; i++ {
 		challenge, err := db.CreateBindingChallenge(ctx, fmt.Sprintf("p%d", i), "", "", 5*time.Minute, 5)
 		if err != nil {
 			t.Fatal(err)
@@ -95,12 +95,12 @@ func TestSocialAccountCanBindAtMostFourPlayersAndChallengeIsNotGroupLocked(t *te
 			t.Fatalf("link %d: %v", i, err)
 		}
 	}
-	challenge, err := db.CreateBindingChallenge(ctx, "p5", "", "", 5*time.Minute, 5)
+	challenge, err := db.CreateBindingChallenge(ctx, "p3", "", "", 5*time.Minute, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = db.ConfirmBinding(ctx, challenge.Code, "onebot11", "same-social", "", "another-group"); !errors.Is(err, ErrBindingLimit) {
-		t.Fatalf("fifth link err=%v, want ErrBindingLimit", err)
+		t.Fatalf("third link err=%v, want ErrBindingLimit", err)
 	}
 	var attempts int
 	if err = db.db.QueryRow(`SELECT attempts FROM binding_challenges WHERE code=?`, challenge.Code).Scan(&attempts); err != nil || attempts != 1 {
@@ -143,5 +143,67 @@ func TestBindingChallengeExpiryAndUnbindAudit(t *testing.T) {
 	audit, err := db.BindingAudit(ctx, 20)
 	if err != nil || len(audit) != 2 {
 		t.Fatalf("expected bind/unbind audit, got %#v %v", audit, err)
+	}
+}
+
+func TestMaxPlayersPerAccountDefaultsAndPersists(t *testing.T) {
+	db, err := Open(t.TempDir() + "/settings.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+
+	limit, err := db.MaxPlayersPerAccount(ctx)
+	if err != nil || limit != 2 {
+		t.Fatalf("default limit = %d, %v; want 2", limit, err)
+	}
+	for _, tc := range []struct {
+		input, want int
+	}{
+		{input: 1, want: 1},
+		{input: 6, want: 6},
+		{input: 0, want: 2},    // 非法值回落到默认
+		{input: -3, want: 2},   // 负数回落到默认
+		{input: 999, want: 32}, // 超出上限被夹住
+	} {
+		saved, err := db.SetMaxPlayersPerAccount(ctx, tc.input)
+		if err != nil {
+			t.Fatalf("set %d: %v", tc.input, err)
+		}
+		if saved != tc.want {
+			t.Fatalf("set %d -> %d, want %d", tc.input, saved, tc.want)
+		}
+		read, err := db.MaxPlayersPerAccount(ctx)
+		if err != nil || read != tc.want {
+			t.Fatalf("read after set %d = %d, %v; want %d", tc.input, read, err, tc.want)
+		}
+	}
+}
+
+func TestCustomLimitIsEnforcedWhenConfirming(t *testing.T) {
+	db, err := Open(t.TempDir() + "/custom-limit.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	// 上限定为 1，验证自定义值（而非默认 2）真正生效。
+	if _, err := db.SetMaxPlayersPerAccount(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	first, err := db.CreateBindingChallenge(ctx, "p1", "", "", 5*time.Minute, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ConfirmBinding(ctx, first.Code, "onebot11", "limited", "", ""); err != nil {
+		t.Fatalf("first link: %v", err)
+	}
+	challenge, err := db.CreateBindingChallenge(ctx, "p2", "", "", 5*time.Minute, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ConfirmBinding(ctx, challenge.Code, "onebot11", "limited", "", ""); !errors.Is(err, ErrBindingLimit) {
+		t.Fatalf("second link err=%v, want ErrBindingLimit", err)
 	}
 }

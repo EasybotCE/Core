@@ -117,7 +117,11 @@ func (s *Store) ConfirmBinding(ctx context.Context, code, platformType, accountI
 	if err != nil {
 		return Binding{}, err
 	}
-	if accountPlayers >= 4 {
+	limit, err := s.maxPlayersPerAccountTx(ctx, tx)
+	if err != nil {
+		return Binding{}, err
+	}
+	if accountPlayers >= limit {
 		return reject(ErrBindingLimit)
 	}
 	now := time.Now().UTC()
@@ -181,6 +185,52 @@ func (s *Store) IsPlayerBound(ctx context.Context, playerUUID string) (bool, err
 	var count int
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM player_bindings WHERE player_uuid=?`), playerUUID).Scan(&count)
 	return count > 0, err
+}
+
+// MaxPlayersPerAccount 读取管理员配置的单账号可绑定玩家上限。
+// 未写入过设置时返回默认值，保持与旧版硬编码 4 一致。
+func (s *Store) MaxPlayersPerAccount(ctx context.Context) (int, error) {
+	var value int
+	err := s.db.QueryRowContext(ctx, `SELECT max_players_per_account FROM binding_settings WHERE id=1`).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.DefaultMaxPlayersPerAccount, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return model.ClampPlayersPerAccount(value), nil
+}
+
+func (s *Store) maxPlayersPerAccountTx(ctx context.Context, tx *sql.Tx) (int, error) {
+	var value int
+	err := tx.QueryRowContext(ctx, `SELECT max_players_per_account FROM binding_settings WHERE id=1`).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.DefaultMaxPlayersPerAccount, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return model.ClampPlayersPerAccount(value), nil
+}
+
+// SetMaxPlayersPerAccount 持久化上限；返回值是收敛后的规范值。
+func (s *Store) SetMaxPlayersPerAccount(ctx context.Context, value int) (int, error) {
+	value = model.ClampPlayersPerAccount(value)
+	now := time.Now().UTC()
+	statement := `UPDATE binding_settings SET max_players_per_account=?, updated_at=? WHERE id=1`
+	if _, err := s.db.ExecContext(ctx, s.query(statement), value, now); err != nil {
+		return 0, err
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM binding_settings WHERE id=1`).Scan(&count); err != nil {
+		return 0, err
+	}
+	if count == 0 {
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,?,?)`), value, now); err != nil {
+			return 0, err
+		}
+	}
+	return value, nil
 }
 
 func (s *Store) BindingAudit(ctx context.Context, limit int) ([]map[string]any, error) {
