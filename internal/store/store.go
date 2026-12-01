@@ -91,6 +91,10 @@ func Open(dsn string) (*Store, error) {
 	return instance, nil
 }
 
+// SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
+// 测试统一引用该常量，避免每次迁移都要手工改断言。
+const SchemaVersion = 12
+
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY, applied_at TIMESTAMP NOT NULL)`); err != nil {

@@ -188,7 +188,7 @@ func (s *Store) IsPlayerBound(ctx context.Context, playerUUID string) (bool, err
 }
 
 // MaxPlayersPerAccount 读取管理员配置的单账号可绑定玩家上限。
-// 未写入过设置时返回默认值，保持与旧版硬编码 4 一致。
+// 迁移会写入种子行；即使行缺失也回落到默认值，避免旧库或手工清理后报错。
 func (s *Store) MaxPlayersPerAccount(ctx context.Context) (int, error) {
 	var value int
 	err := s.db.QueryRowContext(ctx, `SELECT max_players_per_account FROM binding_settings WHERE id=1`).Scan(&value)
@@ -214,21 +214,17 @@ func (s *Store) maxPlayersPerAccountTx(ctx context.Context, tx *sql.Tx) (int, er
 }
 
 // SetMaxPlayersPerAccount 持久化上限；返回值是收敛后的规范值。
+// 使用各方言的 upsert 而非「先 UPDATE 再 COUNT」，避免并发首写产生重复行。
 func (s *Store) SetMaxPlayersPerAccount(ctx context.Context, value int) (int, error) {
 	value = model.ClampPlayersPerAccount(value)
 	now := time.Now().UTC()
-	statement := `UPDATE binding_settings SET max_players_per_account=?, updated_at=? WHERE id=1`
+	// SQLite 与 PostgreSQL 都支持 ON CONFLICT；MySQL 需要 ON DUPLICATE KEY。
+	statement := `INSERT INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET max_players_per_account=excluded.max_players_per_account, updated_at=excluded.updated_at`
+	if s.dialect == "mysql" {
+		statement = `INSERT INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,?,?) ON DUPLICATE KEY UPDATE max_players_per_account=VALUES(max_players_per_account), updated_at=VALUES(updated_at)`
+	}
 	if _, err := s.db.ExecContext(ctx, s.query(statement), value, now); err != nil {
 		return 0, err
-	}
-	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM binding_settings WHERE id=1`).Scan(&count); err != nil {
-		return 0, err
-	}
-	if count == 0 {
-		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,?,?)`), value, now); err != nil {
-			return 0, err
-		}
 	}
 	return value, nil
 }

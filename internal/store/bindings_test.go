@@ -181,6 +181,35 @@ func TestMaxPlayersPerAccountDefaultsAndPersists(t *testing.T) {
 	}
 }
 
+// 种子行被清空（旧库或手工清理）后仍能读写，且 upsert 不会产生重复行。
+func TestBindingSettingsRecoversWithoutSeedRow(t *testing.T) {
+	db, err := Open(t.TempDir() + "/settings-recover.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.db.Exec(`DELETE FROM binding_settings`); err != nil {
+		t.Fatal(err)
+	}
+	if limit, err := db.MaxPlayersPerAccount(ctx); err != nil || limit != 2 {
+		t.Fatalf("missing row limit = %d, %v; want default 2", limit, err)
+	}
+	if _, err := db.SetMaxPlayersPerAccount(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetMaxPlayersPerAccount(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	var rows, value int
+	if err := db.db.QueryRow(`SELECT COUNT(*), MAX(max_players_per_account) FROM binding_settings`).Scan(&rows, &value); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || value != 5 {
+		t.Fatalf("rows=%d value=%d; want single row with 5", rows, value)
+	}
+}
+
 func TestCustomLimitIsEnforcedWhenConfirming(t *testing.T) {
 	db, err := Open(t.TempDir() + "/custom-limit.db")
 	if err != nil {

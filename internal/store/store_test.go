@@ -79,8 +79,8 @@ func TestSchemaMigrationIsRecorded(t *testing.T) {
 	if err := db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 12 {
-		t.Fatalf("expected schema version 12, got %d", version)
+	if version != SchemaVersion {
+		t.Fatalf("expected schema version %d, got %d", SchemaVersion, version)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestSchemaMigrationIsRecorded(t *testing.T) {
 		t.Fatalf("reopening migrated database: %v", err)
 	}
 	defer db.Close()
-	if err := db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 12 {
+	if err := db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatalf("repeated startup changed migration version to %d, error %v", version, err)
 	}
 }
@@ -111,8 +111,8 @@ func TestExternalDatabaseContract(t *testing.T) {
 	defer db.Close()
 
 	var version int
-	if err := db.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 11 {
-		t.Fatalf("expected migration version 11, got %d, error %v", version, err)
+	if err := db.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != SchemaVersion {
+		t.Fatalf("expected migration version %d, got %d, error %v", SchemaVersion, version, err)
 	}
 
 	if _, err := db.db.ExecContext(ctx,
@@ -173,7 +173,7 @@ func TestExternalDatabaseContract(t *testing.T) {
 		t.Fatalf("reopening migrated database failed: %v", err)
 	}
 	defer db.Close()
-	if err := db.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 11 {
+	if err := db.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatalf("restart changed migration version: version=%d error=%v", version, err)
 	}
 	if got, err := db.List(ctx, "servers"); err != nil || len(got) != 1 || got[0].Name != "contract-server-updated" {
