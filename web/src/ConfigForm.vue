@@ -21,6 +21,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{ change: [detail: string] }>()
 
+// 服务器配置字段固定，不提供 JSON 逃生口，避免绕过字段校验写入未知键。
+const allowAdvanced = computed(() => props.kind !== 'servers')
 const advanced = ref(false)
 const text = ref(props.initial)
 const values = ref<Record<string, unknown>>(parse(props.initial))
@@ -148,40 +150,53 @@ function placeholderFor(field: Field): string {
 <template>
   <div class="config-form">
     <template v-if="fields.length">
-      <div class="config-form-head">
+      <div v-if="allowAdvanced" class="config-form-head">
         <span>{{ advanced ? 'JSON 模式' : '结构化配置' }}</span>
         <button type="button" class="text-link" @click="toggleAdvanced">{{ advanced ? '返回表单' : '高级：编辑 JSON' }}</button>
       </div>
 
       <template v-if="!advanced">
-        <label v-for="field in fields" :key="field.key" class="field">
-          <span>{{ field.label }}</span>
+        <template v-for="field in fields" :key="field.key">
+          <label v-if="field.type === 'bool'" class="field field-check">
+            <input
+              type="checkbox"
+              class="config-check"
+              :checked="Boolean(values[field.key])"
+              @change="setBool(field, $event)"
+            />
+            <span>{{ field.label }}</span>
+            <small v-if="field.hint">{{ field.hint }}</small>
+          </label>
 
-          <select v-if="field.type === 'select'" :value="selectValue(field)" @change="setSelect(field, $event)">
-            <option value="">请选择…</option>
-            <option v-for="option in field.options ?? []" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
+          <label v-else class="field">
+            <span>{{ field.label }}</span>
 
-          <input
-            v-else-if="field.type === 'bool'"
-            type="checkbox"
-            class="config-check"
-            :checked="Boolean(values[field.key])"
-            @change="setBool(field, $event)"
-          />
+            <select v-if="field.type === 'select'" :value="selectValue(field)" @change="setSelect(field, $event)">
+              <option value="">请选择…</option>
+              <option v-for="option in field.options ?? []" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
 
-          <input
-            v-else
-            :type="field.type === 'number' ? 'number' : field.type"
-            :value="textValue(field)"
-            :readonly="field.readonly"
-            :placeholder="placeholderFor(field)"
-            :class="{ readonly: field.readonly }"
-            @input="setText(field, $event)"
-          />
+            <textarea
+              v-else-if="field.type === 'textarea'"
+              :value="textValue(field)"
+              :readonly="field.readonly"
+              :placeholder="placeholderFor(field)"
+              @input="setText(field, $event)"
+            ></textarea>
 
-          <small v-if="field.hint">{{ field.hint }}</small>
-        </label>
+            <input
+              v-else
+              :type="field.type === 'number' ? 'number' : field.type"
+              :value="textValue(field)"
+              :readonly="field.readonly"
+              :placeholder="placeholderFor(field)"
+              :class="{ readonly: field.readonly }"
+              @input="setText(field, $event)"
+            />
+
+            <small v-if="field.hint">{{ field.hint }}</small>
+          </label>
+        </template>
       </template>
 
       <label v-else class="field">

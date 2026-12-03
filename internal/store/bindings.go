@@ -117,7 +117,11 @@ func (s *Store) ConfirmBinding(ctx context.Context, code, platformType, accountI
 	if err != nil {
 		return Binding{}, err
 	}
-	if accountPlayers >= 4 {
+	limit, err := s.maxPlayersPerAccountTx(ctx, tx)
+	if err != nil {
+		return Binding{}, err
+	}
+	if accountPlayers >= limit {
 		return reject(ErrBindingLimit)
 	}
 	now := time.Now().UTC()
@@ -181,6 +185,48 @@ func (s *Store) IsPlayerBound(ctx context.Context, playerUUID string) (bool, err
 	var count int
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM player_bindings WHERE player_uuid=?`), playerUUID).Scan(&count)
 	return count > 0, err
+}
+
+// MaxPlayersPerAccount 读取管理员配置的单账号可绑定玩家上限。
+// 迁移会写入种子行；即使行缺失也回落到默认值，避免旧库或手工清理后报错。
+func (s *Store) MaxPlayersPerAccount(ctx context.Context) (int, error) {
+	var value int
+	err := s.db.QueryRowContext(ctx, `SELECT max_players_per_account FROM binding_settings WHERE id=1`).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.DefaultMaxPlayersPerAccount, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return model.ClampPlayersPerAccount(value), nil
+}
+
+func (s *Store) maxPlayersPerAccountTx(ctx context.Context, tx *sql.Tx) (int, error) {
+	var value int
+	err := tx.QueryRowContext(ctx, `SELECT max_players_per_account FROM binding_settings WHERE id=1`).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.DefaultMaxPlayersPerAccount, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return model.ClampPlayersPerAccount(value), nil
+}
+
+// SetMaxPlayersPerAccount 持久化上限；返回值是收敛后的规范值。
+// 使用各方言的 upsert 而非「先 UPDATE 再 COUNT」，避免并发首写产生重复行。
+func (s *Store) SetMaxPlayersPerAccount(ctx context.Context, value int) (int, error) {
+	value = model.ClampPlayersPerAccount(value)
+	now := time.Now().UTC()
+	// SQLite 与 PostgreSQL 都支持 ON CONFLICT；MySQL 需要 ON DUPLICATE KEY。
+	statement := `INSERT INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET max_players_per_account=excluded.max_players_per_account, updated_at=excluded.updated_at`
+	if s.dialect == "mysql" {
+		statement = `INSERT INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,?,?) ON DUPLICATE KEY UPDATE max_players_per_account=VALUES(max_players_per_account), updated_at=VALUES(updated_at)`
+	}
+	if _, err := s.db.ExecContext(ctx, s.query(statement), value, now); err != nil {
+		return 0, err
+	}
+	return value, nil
 }
 
 func (s *Store) BindingAudit(ctx context.Context, limit int) ([]map[string]any, error) {

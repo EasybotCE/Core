@@ -63,7 +63,7 @@ func TestSocialMigrationCanResumeAfterDDL(t *testing.T) {
 	}
 	defer db.Close()
 	var version int
-	if err = db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 11 {
+	if err = db.db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != SchemaVersion {
 		t.Fatal(version, err)
 	}
 }

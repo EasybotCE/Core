@@ -77,6 +77,8 @@ func (s *server) registerBindingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/bindings/confirm", s.confirmBinding)
 	mux.HandleFunc("DELETE /api/v1/bindings/{id}", s.deleteBinding)
 	mux.HandleFunc("GET /api/v1/bindings/audit", s.bindingAudit)
+	mux.HandleFunc("GET /api/v1/bindings/settings", s.bindingSettings)
+	mux.HandleFunc("PUT /api/v1/bindings/settings", s.updateBindingSettings)
 }
 
 func (s *server) registerCommandDiagnosticRoutes(mux *http.ServeMux) {

@@ -92,7 +92,9 @@ func TestActivationMigrationProtectsOldDisabledGroupsAndResumes(t *testing.T) {
 	if _, err := db.db.Exec(`ALTER TABLE social_groups DROP COLUMN activation_blocked`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.db.Exec(`DELETE FROM schema_migrations WHERE version=11`); err != nil {
+	// 迁移按 MAX(version) 判断进度，因此模拟“11 未应用”必须连同其后的
+	// 版本一起删除，否则空洞会让 11 被跳过、activation_blocked 不会补回。
+	if _, err := db.db.Exec(`DELETE FROM schema_migrations WHERE version>=11`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -104,7 +106,8 @@ func TestActivationMigrationProtectsOldDisabledGroupsAndResumes(t *testing.T) {
 	if err != nil || !g.ActivationBlocked {
 		t.Fatal(g, err)
 	}
-	if _, err := db.db.Exec(`DELETE FROM schema_migrations WHERE version=11`); err != nil {
+	// 12 已应用而 11 被回退的稀疏状态需要一并回退，重跑 11 才能补回列。
+	if _, err := db.db.Exec(`DELETE FROM schema_migrations WHERE version>=11`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()

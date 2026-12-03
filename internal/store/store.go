@@ -91,6 +91,10 @@ func Open(dsn string) (*Store, error) {
 	return instance, nil
 }
 
+// SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
+// 测试统一引用该常量，避免每次迁移都要手工改断言。
+const SchemaVersion = 12
+
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY, applied_at TIMESTAMP NOT NULL)`); err != nil {
@@ -373,6 +377,28 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 11, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	if version < 12 {
+		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS binding_settings (
+            id INTEGER PRIMARY KEY, max_players_per_account INTEGER NOT NULL,
+            updated_at TIMESTAMP NOT NULL)`); err != nil {
+			return err
+		}
+		// 单行表：id 固定为 1，首次升级时写入默认上限（2）。
+		seed := `INSERT INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,2,?)`
+		if s.dialect == "sqlite" {
+			seed = `INSERT OR IGNORE INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,2,?)`
+		} else if s.dialect == "mysql" {
+			seed = `INSERT IGNORE INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,2,?)`
+		} else {
+			seed = `INSERT INTO binding_settings(id,max_players_per_account,updated_at) VALUES(1,2,?) ON CONFLICT(id) DO NOTHING`
+		}
+		if _, err := s.db.ExecContext(ctx, s.query(seed), time.Now().UTC()); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 12, time.Now().UTC()); err != nil {
 			return err
 		}
 	}

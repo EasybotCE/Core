@@ -10,7 +10,7 @@ EasybotCE 的主程序，使用 Go 提供管理 API、Vue 3 提供网页管理�
 
 ## 当前进度
 
-当前迭代包含社交接入、群/频道配置、统一事件、文本命令与权限。管理台暂时隐藏 Minecraft 和名单配置入口，已有数据保留。验收边界及操作流程见 [社交接入阶段说明](docs/SOCIAL_STAGE.md)。
+当前迭代包含社交接入、群/频道配置、统一事件、文本命令与权限。管理台提供 Minecraft 服务器记录和 Bridge token 配置入口；这不代表真实插件互通、游戏服行为或绑定流程已完成验收。验收边界及操作流程见 [社交接入阶段说明](docs/SOCIAL_STAGE.md) 和 [Minecraft Bridge 说明](docs/BRIDGE_MCDR.md)。
 
 | 功能 | 状态 |
 | --- | --- |

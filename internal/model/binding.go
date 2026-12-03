@@ -7,11 +7,29 @@ import (
 
 var (
 	ErrCrossPlatformConfirmationRequired = errors.New("cross-platform binding requires confirmation from an existing linked account")
-	ErrBindingLimit                      = errors.New("social account has reached the four-player binding limit")
+	ErrBindingLimit                      = errors.New("social account has reached the player binding limit")
 	ErrChallengeInvalid                  = errors.New("binding challenge is invalid or expired")
 	ErrBindingConflict                   = errors.New("account is already bound")
 	ErrBindingNotFound                   = errors.New("binding not found")
 )
+
+// 每个平台账号可绑定的游戏玩家数量上限。Default 用于尚未保存过设置的实例。
+const (
+	DefaultMaxPlayersPerAccount = 2
+	MinPlayersPerAccount        = 1
+	MaxPlayersPerAccount        = 32
+)
+
+// ClampPlayersPerAccount 把任意输入收敛到允许区间，返回规范值。
+func ClampPlayersPerAccount(value int) int {
+	if value < MinPlayersPerAccount {
+		return DefaultMaxPlayersPerAccount
+	}
+	if value > MaxPlayersPerAccount {
+		return MaxPlayersPerAccount
+	}
+	return value
+}
 
 type Binding struct {
 	ID           string    `json:"id"`
