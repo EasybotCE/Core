@@ -1,6 +1,7 @@
 package application_test
 
 import (
+	"bytes"
 	"context"
 	"easybot/internal/adapter/types"
 	"easybot/internal/application"
@@ -82,15 +83,22 @@ func fixture(t *testing.T) (*store.Store, *application.Commands, *replySender, m
 	if _, err = db.SaveSocialGroup(ctx, model.SocialGroup{AdapterID: a.ID, PeerType: "group", PeerID: "g", Name: "群", Enabled: true, CommandsEnabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	server, err := db.Save(ctx, model.Record{Kind: "servers", Name: "test server", Detail: `{}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SetServerSocialGroup(ctx, server.ID, model.ServerSocialGroup{AdapterID: a.ID, PeerType: "group", PeerID: "g", Linked: true, Enabled: true, CommandsEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
 	c := application.TextCommand{Keyword: "hi", Aliases: []string{"hello"}, Prefix: "/", Match: "exact", Reply: "你好 {sender} {arg1}", Permission: "all", MinArgs: 1, MaxArgs: 1, UserCooldown: 10, PerMinute: 2}
 	raw, _ := json.Marshal(c)
-	item, err := application.NewRecords(db).Create(ctx, model.Record{Kind: "commands", Name: "问候", Detail: string(raw), Enabled: true})
+	item, err := application.NewRecords(db).Create(ctx, model.Record{Kind: "commands", ServerID: server.ID, Name: "问候", Detail: string(raw), Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sender := &replySender{}
 	service := application.NewCommands(db, sender, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	e := types.Event{ID: "e", MessageID: "m", AdapterID: a.ID, Platform: "qq", Type: "message", MessageType: "group", PeerID: "g", SenderID: "u", SenderName: "用户", SenderRole: "member", Content: "/hello 世界", OccurredAt: time.Now()}
+	e := types.Event{ID: "e", MessageID: "m", AdapterID: a.ID, ServerID: server.ID, Platform: "qq", Type: "message", MessageType: "group", PeerID: "g", SenderID: "u", SenderName: "用户", SenderRole: "member", Content: "/hello 世界", OccurredAt: time.Now()}
 	return db, service, sender, item, e
 }
 func TestCommandExecutionDedupCooldownAndGroupSwitch(t *testing.T) {
@@ -114,23 +122,27 @@ func TestCommandExecutionDedupCooldownAndGroupSwitch(t *testing.T) {
 	if len(sender.messages) != 1 {
 		t.Fatal("restart repeated reply")
 	}
-	g, _ := db.SocialGroup(ctx, e.AdapterID, "group", "g")
-	g.CommandsEnabled = false
-	db.SaveSocialGroup(ctx, g)
+	if err := db.SetServerSocialGroup(ctx, item.ServerID, model.ServerSocialGroup{AdapterID: e.AdapterID, PeerType: "group", PeerID: "g", Linked: true, Enabled: true, CommandsEnabled: false}); err != nil {
+		t.Fatal(err)
+	}
 	e.ID = "third"
+	e.SenderID = "third-user"
 	again.Handle(ctx, e)
 	rows, err := db.CommandAudits(ctx)
-	if err != nil || len(rows) != 3 {
+	if err != nil || len(rows) != 2 {
 		t.Fatalf("%+v %v", rows, err)
 	}
 	reasons := map[string]bool{}
 	for _, row := range rows {
 		reasons[row.Reason] = true
 	}
-	for _, reason := range []string{"platform_accepted", "user_cooldown", "group_commands_disabled"} {
+	for _, reason := range []string{"platform_accepted", "user_cooldown"} {
 		if !reasons[reason] {
 			t.Fatal(reason)
 		}
+	}
+	if len(sender.messages) != 1 {
+		t.Fatalf("disabled server group sent a reply: %v", sender.messages)
 	}
 }
 func TestCommandPermissionsRegexAndScope(t *testing.T) {
@@ -153,7 +165,7 @@ func TestCommandPermissionsRegexAndScope(t *testing.T) {
 		}
 	}
 	identityRaw, _ := json.Marshal(application.CommandIdentity{Members: []application.CommandMember{{AdapterID: e.AdapterID, Platform: "qq", UserID: "u"}}})
-	identity, _ := application.NewRecords(db).Create(ctx, model.Record{Kind: "command-identities", Name: "测试身份", Enabled: true, Detail: string(identityRaw)})
+	identity, _ := application.NewRecords(db).Create(ctx, model.Record{Kind: "command-identities", ServerID: item.ServerID, Name: "测试身份", Enabled: true, Detail: string(identityRaw)})
 	c.Permission = "custom"
 	c.IdentityID = identity.ID
 	c.Match = "regex"
@@ -163,7 +175,7 @@ func TestCommandPermissionsRegexAndScope(t *testing.T) {
 	item.Detail = string(raw)
 	db.Save(ctx, item)
 	e.Content = "/hi 文本"
-	d, _ := s.Simulate(ctx, item.ID, e)
+	d, _ := s.SimulateForServer(ctx, item.ServerID, item.ID, e)
 	if !d.Allowed || len(d.Args) != 1 {
 		t.Fatal(d)
 	}
@@ -206,12 +218,24 @@ func TestCommandMinuteLimitAndAllowlist(t *testing.T) {
 	if len(sender.messages) != 1 {
 		t.Fatal("rate limit failed")
 	}
-	g, _ := db.SocialGroup(ctx, e.AdapterID, "group", "g")
-	g.AllowedCommands = []string{"different-command"}
-	db.SaveSocialGroup(ctx, g)
-	d, _ := s.Simulate(ctx, item.ID, e)
-	if d.Reason != "group_command_not_allowed" {
-		t.Fatal(d)
+	allowedCommand := item
+	allowedCommand.ID, allowedCommand.Name = "", "allowed command"
+	c.Keyword, c.Aliases = "other", nil
+	raw, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowedCommand.Detail = string(raw)
+	allowedCommand, err = application.NewRecords(db).Create(ctx, allowedCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SetServerSocialGroup(ctx, item.ServerID, model.ServerSocialGroup{AdapterID: e.AdapterID, PeerType: "group", PeerID: "g", Linked: true, Enabled: true, CommandsEnabled: true, AllowedCommands: []string{allowedCommand.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.SimulateForServer(ctx, item.ServerID, item.ID, e)
+	if err != nil || d.Reason != "group_command_not_allowed" {
+		t.Fatal(d, err)
 	}
 }
 func TestInvalidCommandCannotBeSaved(t *testing.T) {
@@ -235,18 +259,18 @@ func TestLegacyPreviewIsPreservedButCannotRunOrBeCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := `{"schemaVersion":1,"triggers":["hello 世界"],"match":"regex","permission":"all","reply":"preview"}`
-	if _, err := records.Create(ctx, model.Record{Kind: "commands", Name: "preview", Detail: raw, Enabled: true}); err == nil {
+	if _, err := records.Create(ctx, model.Record{Kind: "commands", ServerID: runtimeItem.ServerID, Name: "preview", Detail: raw, Enabled: true}); err == nil {
 		t.Fatal("duplicate preview contract accepted")
 	}
 	// Storage fixture represents already persisted PR #10 data.
-	preview, err := db.Save(ctx, model.Record{Kind: "commands", Name: "preview", Detail: raw, Enabled: true})
+	preview, err := db.Save(ctx, model.Record{Kind: "commands", ServerID: runtimeItem.ServerID, Name: "preview", Detail: raw, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := records.Update(ctx, preview); err == nil {
 		t.Fatal("duplicate preview contract updated")
 	}
-	decision, err := service.Simulate(ctx, preview.ID, event)
+	decision, err := service.SimulateForServer(ctx, runtimeItem.ServerID, preview.ID, event)
 	if err != nil || decision.Matched || decision.Allowed {
 		t.Fatal("preview entered runtime simulation", decision, err)
 	}
@@ -267,5 +291,176 @@ func TestLegacyPreviewIsPreservedButCannotRunOrBeCreated(t *testing.T) {
 	stored, err := db.Get(ctx, "commands", preview.ID)
 	if err != nil || stored.Detail != string(raw) {
 		t.Fatal("failed update changed preview", err)
+	}
+}
+
+func secondCommandServer(t *testing.T, db *store.Store, original model.Record) (model.Record, model.Record) {
+	t.Helper()
+	ctx := context.Background()
+	server, err := db.Save(ctx, model.Record{Kind: "servers", Name: "second command server", Detail: `{}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := original
+	item.ID, item.ServerID, item.Name = "", server.ID, "second server command"
+	var config application.TextCommand
+	if err = json.Unmarshal([]byte(item.Detail), &config); err != nil {
+		t.Fatal(err)
+	}
+	config.Reply = "second server reply"
+	raw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.Detail = string(raw)
+	item, err = application.NewRecords(db).Create(ctx, item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server, item
+}
+
+func TestCommandConsumerSwitchScopesCooldownRateLimitAndAudit(t *testing.T) {
+	for _, reason := range []string{"user_cooldown", "peer_cooldown", "rate_limited"} {
+		t.Run(reason, func(t *testing.T) {
+			db, service, sender, first, event := fixture(t)
+			var executionLogs bytes.Buffer
+			service = application.NewCommands(db, sender, slog.New(slog.NewJSONHandler(&executionLogs, nil)))
+			ctx := context.Background()
+			var config application.TextCommand
+			if err := json.Unmarshal([]byte(first.Detail), &config); err != nil {
+				t.Fatal(err)
+			}
+			config.UserCooldown, config.PeerCooldown, config.PerMinute = 0, 0, 600
+			switch reason {
+			case "user_cooldown":
+				config.UserCooldown = 60
+			case "peer_cooldown":
+				config.PeerCooldown = 60
+			case "rate_limited":
+				config.PerMinute = 1
+			}
+			raw, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first.Detail = string(raw)
+			if first, err = application.NewRecords(db).Update(ctx, first); err != nil {
+				t.Fatal(err)
+			}
+			secondServer, second := secondCommandServer(t, db, first)
+			link := model.ServerSocialGroup{AdapterID: event.AdapterID, PeerType: event.MessageType, PeerID: event.PeerID, Linked: true, Enabled: true}
+			if err = db.SetServerSocialGroup(ctx, secondServer.ID, link); err != nil {
+				t.Fatal(err)
+			}
+			// The event's claimed server cannot override the sole active consumer.
+			event.ServerID = secondServer.ID
+			if err = service.Handle(ctx, event); err != nil {
+				t.Fatal(err)
+			}
+			event.ID = "first-server-limited"
+			if err = service.Handle(ctx, event); err != nil {
+				t.Fatal(err)
+			}
+			if len(sender.messages) != 1 || sender.messages[0] != "你好 用户 世界" {
+				t.Fatalf("first consumer messages=%v", sender.messages)
+			}
+			// Move command consumption while retaining the same adapter, peer and
+			// sender. The first server's limits must not suppress the second one.
+			if err = db.SetServerSocialGroup(ctx, first.ServerID, link); err != nil {
+				t.Fatal(err)
+			}
+			link.CommandsEnabled = true
+			if err = db.SetServerSocialGroup(ctx, secondServer.ID, link); err != nil {
+				t.Fatal(err)
+			}
+			event.ID, event.ServerID = "e", first.ServerID
+			for range 2 {
+				if err = service.Handle(ctx, event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(sender.messages) != 2 || sender.messages[1] != "second server reply" {
+				t.Fatalf("second consumer messages=%v", sender.messages)
+			}
+			decoder := json.NewDecoder(&executionLogs)
+			for _, wantServerID := range []string{first.ServerID, first.ServerID, secondServer.ID} {
+				var entry map[string]any
+				if err = decoder.Decode(&entry); err != nil || entry["server_id"] != wantServerID || entry["msg"] != "命令处理" {
+					t.Fatalf("command log=%v err=%v want server=%q", entry, err, wantServerID)
+				}
+			}
+			var unexpected map[string]any
+			if err = decoder.Decode(&unexpected); err != io.EOF {
+				t.Fatalf("unexpected duplicate command log=%v err=%v", unexpected, err)
+			}
+			firstAudits, err := db.CommandAuditsForServer(ctx, first.ServerID)
+			if err != nil || len(firstAudits) != 2 {
+				t.Fatalf("first server audits=%+v err=%v", firstAudits, err)
+			}
+			seen := map[string]bool{}
+			for _, audit := range firstAudits {
+				if audit.ServerID != first.ServerID || audit.CommandID != first.ID {
+					t.Fatalf("foreign first-server audit: %+v", audit)
+				}
+				seen[audit.Reason] = true
+			}
+			if !seen["platform_accepted"] || !seen[reason] {
+				t.Fatalf("first server audit reasons=%v", seen)
+			}
+			secondAudits, err := db.CommandAuditsForServer(ctx, secondServer.ID)
+			if err != nil || len(secondAudits) != 1 || secondAudits[0].ServerID != secondServer.ID || secondAudits[0].CommandID != second.ID || secondAudits[0].State != "accepted" {
+				t.Fatalf("second server audits=%+v err=%v", secondAudits, err)
+			}
+		})
+	}
+}
+
+func TestCommandNeverFallsBackToLegacyGlobalConfiguration(t *testing.T) {
+	for _, state := range []string{"unlinked", "commands_disabled", "server_disabled"} {
+		t.Run(state, func(t *testing.T) {
+			db, service, sender, item, event := fixture(t)
+			ctx := context.Background()
+			legacy := item
+			legacy.ID, legacy.ServerID, legacy.Name = "", "", "legacy global command"
+			var err error
+			if legacy, err = db.Save(ctx, legacy); err != nil {
+				t.Fatal(err)
+			}
+			switch state {
+			case "unlinked":
+				err = db.SetServerSocialGroup(ctx, item.ServerID, model.ServerSocialGroup{AdapterID: event.AdapterID, PeerType: event.MessageType, PeerID: event.PeerID, Linked: false})
+			case "commands_disabled":
+				err = db.SetServerSocialGroup(ctx, item.ServerID, model.ServerSocialGroup{AdapterID: event.AdapterID, PeerType: event.MessageType, PeerID: event.PeerID, Linked: true, Enabled: true, CommandsEnabled: false})
+			case "server_disabled":
+				server, getErr := db.Get(ctx, "servers", item.ServerID)
+				if getErr != nil {
+					t.Fatal(getErr)
+				}
+				server.Enabled = false
+				_, err = db.Save(ctx, server)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A legacy enabled global group row and a forged payload server are
+			// both insufficient to execute any command without an active owner.
+			if err = service.Handle(ctx, event); err != nil {
+				t.Fatal(err)
+			}
+			report, err := service.Diagnose(ctx, event)
+			if err != nil || len(report.Items) != 0 || report.Allowed != 0 || report.ServerID != "" {
+				t.Fatalf("unexpected fallback diagnostic=%+v err=%v", report, err)
+			}
+			assertCommandServerJSON(t, report, "")
+			decision, err := service.Simulate(ctx, legacy.ID, event)
+			if err == nil && (decision.Matched || decision.Allowed) {
+				t.Fatalf("legacy command entered simulation: %+v", decision)
+			}
+			audits, err := db.CommandAudits(ctx)
+			if err != nil || len(audits) != 0 || len(sender.messages) != 0 {
+				t.Fatalf("legacy command executed: audits=%+v messages=%v err=%v", audits, sender.messages, err)
+			}
+		})
 	}
 }

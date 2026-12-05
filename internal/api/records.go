@@ -7,6 +7,11 @@ import (
 )
 
 func (s *server) listRecords(w http.ResponseWriter, r *http.Request) {
+	kind := r.URL.Query().Get("kind")
+	if kind == "commands" || kind == "command-identities" {
+		writeJSON(w, http.StatusGone, map[string]string{"message": "命令与身份需在服务器详情中查询"})
+		return
+	}
 	items, err := s.recordService.List(r.Context(), r.URL.Query().Get("kind"))
 	if err != nil {
 		var validation *application.ValidationError
@@ -28,6 +33,10 @@ func (s *server) createRecord(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "请使用适配器专用接口创建配置"})
 		return
 	}
+	if item.Kind == "commands" || item.Kind == "command-identities" {
+		writeJSON(w, http.StatusGone, map[string]string{"message": "命令与身份需在服务器详情中配置"})
+		return
+	}
 	item, err := s.recordService.Create(r.Context(), item)
 	if err != nil {
 		writeStoreError(w, err)
@@ -45,6 +54,10 @@ func (s *server) updateRecord(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "请使用适配器专用接口更新配置或自启动设置"})
 		return
 	}
+	if item.Kind == "commands" || item.Kind == "command-identities" {
+		writeJSON(w, http.StatusGone, map[string]string{"message": "命令与身份需在服务器详情中配置"})
+		return
+	}
 	item, err := s.recordService.Update(r.Context(), item)
 	if err != nil {
 		writeStoreError(w, err)
@@ -53,6 +66,10 @@ func (s *server) updateRecord(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 func (s *server) deleteRecord(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("kind") == "commands" || r.PathValue("kind") == "command-identities" {
+		writeJSON(w, http.StatusGone, map[string]string{"message": "命令与身份需在服务器详情中配置"})
+		return
+	}
 	if r.PathValue("kind") == "adapters" {
 		s.deleteAdapter(w, r)
 		return

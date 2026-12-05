@@ -27,6 +27,30 @@ func (s *server) registerAuthRoutes(mux *http.ServeMux) {
 }
 
 func (s *server) registerRecordRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/servers", s.listServers)
+	serverRoute := func(pattern string, handler http.HandlerFunc) {
+		mux.HandleFunc(pattern, s.withServerScope(handler))
+	}
+	serverRoute("GET /api/v1/servers/{serverId}", s.getServer)
+	serverRoute("PUT /api/v1/servers/{serverId}", s.updateServer)
+	serverRoute("GET /api/v1/servers/{serverId}/groups", s.serverGroups)
+	serverRoute("PUT /api/v1/servers/{serverId}/private-accounts/{adapterId}/{accountId}", s.setServerPrivateAccount)
+	serverRoute("PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}", s.saveServerGroup)
+	serverRoute("GET /api/v1/servers/{serverId}/commands", s.serverCommands)
+	serverRoute("GET /api/v1/servers/{serverId}/commands/{id}", s.getServerCommand)
+	serverRoute("GET /api/v1/servers/{serverId}/records/{kind}", s.serverRecords)
+	serverRoute("GET /api/v1/servers/{serverId}/records/{kind}/{id}", s.getServerRecord)
+	serverRoute("POST /api/v1/servers/{serverId}/records/{kind}", s.createServerRecord)
+	serverRoute("PUT /api/v1/servers/{serverId}/records/{kind}/{id}", s.updateServerRecord)
+	serverRoute("POST /api/v1/servers/{serverId}/commands", s.createServerCommand)
+	serverRoute("PUT /api/v1/servers/{serverId}/commands/{id}", s.updateServerCommand)
+	serverRoute("DELETE /api/v1/servers/{serverId}/records/{kind}/{id}", s.deleteServerRecord)
+	serverRoute("DELETE /api/v1/servers/{serverId}/commands/{id}", s.deleteServerCommand)
+	serverRoute("POST /api/v1/servers/{serverId}/commands/{id}/simulate", s.simulateServerCommand)
+	serverRoute("POST /api/v1/servers/{serverId}/commands/diagnose", s.diagnoseServerCommands)
+	serverRoute("POST /api/v1/servers/{serverId}/commands/simulate", s.simulateServerCommandDraft)
+	serverRoute("POST /api/v1/servers/{serverId}/commands/validate", s.validateServerCommand)
+	serverRoute("GET /api/v1/servers/{serverId}/commands/audit", s.serverCommandAudit)
 	mux.HandleFunc("POST /api/v1/commands/{id}/simulate", s.simulateCommand)
 	mux.HandleFunc("GET /api/v1/commands/audit", s.commandAudit)
 	mux.HandleFunc("GET /api/v1/records", s.listRecords)
@@ -72,6 +96,16 @@ func (s *server) registerBridgeRoutes(mux *http.ServeMux) {
 }
 
 func (s *server) registerBindingRoutes(mux *http.ServeMux) {
+	serverRoute := func(pattern string, handler http.HandlerFunc) {
+		mux.HandleFunc(pattern, s.withServerScope(handler))
+	}
+	serverRoute("GET /api/v1/servers/{serverId}/bindings", s.listServerBindings)
+	serverRoute("POST /api/v1/servers/{serverId}/bindings/challenges", s.serverBindingChallenges)
+	serverRoute("POST /api/v1/servers/{serverId}/bindings/confirm", s.serverConfirmBinding)
+	serverRoute("DELETE /api/v1/servers/{serverId}/bindings/{id}", s.serverDeleteBinding)
+	serverRoute("GET /api/v1/servers/{serverId}/bindings/audit", s.serverBindingAudit)
+	serverRoute("GET /api/v1/servers/{serverId}/bindings/settings", s.serverBindingSettings)
+	serverRoute("PUT /api/v1/servers/{serverId}/bindings/settings", s.updateServerBindingSettings)
 	mux.HandleFunc("GET /api/v1/bindings", s.listBindings)
 	mux.HandleFunc("POST /api/v1/bindings/challenges", s.bindingChallenges)
 	mux.HandleFunc("POST /api/v1/bindings/confirm", s.confirmBinding)

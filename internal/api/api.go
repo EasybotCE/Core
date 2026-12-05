@@ -20,6 +20,7 @@ type server struct {
 	adapterService *application.Adapters
 	recordService  *application.Records
 	serverService  *application.Servers
+	commandService *application.Commands
 	auth           *application.Auth
 	logService     *application.Logs
 	store          *store.Store
@@ -65,6 +66,7 @@ func NewForListenerWithRuntimes(db *store.Store, logger *slog.Logger, logs *runt
 	s.adapterService = application.NewAdapters(db, adapterRuntime, logger)
 	s.socialService = application.NewSocialGroups(db, db, s.adapterService)
 	s.recordService = application.NewRecords(db, bridgeRuntime)
+	socialCommands := application.NewCommands(db, nil, logger)
 	s.serverService = application.NewServers(db, bridgeRuntime, logs.New("bridge"))
 	s.auth = application.NewAuth(db, password, userID)
 	var writer application.LogWriteController
@@ -72,6 +74,7 @@ func NewForListenerWithRuntimes(db *store.Store, logger *slog.Logger, logs *runt
 		writer = writers[0]
 	}
 	s.logService = application.NewLogs(db, logs, writer)
+	s.commandService = socialCommands
 	mux := http.NewServeMux()
 	s.registerRoutes(mux)
 	handler := s.security(s.cors(mux))

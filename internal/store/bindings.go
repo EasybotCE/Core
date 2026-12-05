@@ -34,12 +34,22 @@ func (s *Store) StartBinding(ctx context.Context, playerUUID, playerName, server
 	if playerUUID == "" && playerName != "" {
 		playerUUID = "name:" + strings.ToLower(playerName)
 	}
-	if playerUUID == "" || len(playerUUID) > 128 || ttl < time.Minute || ttl > 30*time.Minute || maxAttempts < 1 || maxAttempts > 10 {
+	if playerUUID == "" || len(playerUUID) > 128 || len(serverID) > 36 || ttl < time.Minute || ttl > 30*time.Minute || maxAttempts < 1 || maxAttempts > 10 {
 		return BindingChallenge{}, errors.New("invalid binding challenge parameters")
+	}
+	if serverID != "" {
+		var enabled bool
+		err := s.db.QueryRowContext(ctx, s.query(`SELECT enabled FROM records WHERE kind='servers' AND id=?`), serverID).Scan(&enabled)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !enabled {
+			return BindingChallenge{}, ErrChallengeInvalid
+		}
+		if err != nil {
+			return BindingChallenge{}, err
+		}
 	}
 	now := time.Now().UTC()
 	var result BindingChallenge
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT code,player_uuid,server_id,group_id,expires_at FROM binding_challenges WHERE player_uuid=? AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1`), playerUUID).Scan(&result.Code, &result.PlayerUUID, &result.ServerID, &result.GroupID, &result.ExpiresAt)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT code,player_uuid,server_id,group_id,expires_at FROM binding_challenges WHERE player_uuid=? AND server_id=? AND consumed_at IS NULL AND attempts<max_attempts ORDER BY created_at DESC LIMIT 1`), playerUUID, serverID).Scan(&result.Code, &result.PlayerUUID, &result.ServerID, &result.GroupID, &result.ExpiresAt)
 	if err == nil && now.Before(result.ExpiresAt) {
 		result.PlayerName = playerName
 		return result, nil
@@ -63,6 +73,32 @@ func (s *Store) StartBinding(ctx context.Context, playerUUID, playerName, server
 }
 
 func (s *Store) ConfirmBinding(ctx context.Context, code, platformType, accountID, displayName, groupID string) (Binding, error) {
+	return s.confirmBinding(ctx, "", nil, code, platformType, accountID, displayName)
+}
+
+func (s *Store) ConfirmBindingForServer(ctx context.Context, serverID, code, platformType, accountID, displayName, groupID string) (Binding, error) {
+	serverID = strings.TrimSpace(serverID)
+	if serverID == "" {
+		return Binding{}, ErrChallengeInvalid
+	}
+	return s.confirmBinding(ctx, serverID, nil, code, platformType, accountID, displayName)
+}
+
+type bindingConversation struct{ adapterID, peerType, peerID string }
+
+// ConfirmBindingFromConversation uses the challenge's server as the binding
+// owner. An optional expectedServerID further restricts explicitly scoped callers;
+// shared conversations do not inherit their command consumer's server scope.
+func (s *Store) ConfirmBindingFromConversation(ctx context.Context, expectedServerID, code, platformType, accountID, displayName, adapterID, peerType, peerID string) (Binding, error) {
+	expectedServerID = strings.TrimSpace(expectedServerID)
+	adapterID, peerType, peerID = strings.TrimSpace(adapterID), strings.TrimSpace(peerType), strings.TrimSpace(peerID)
+	if adapterID == "" || peerID == "" || (peerType != "group" && peerType != "channel" && peerType != "private") {
+		return Binding{}, ErrChallengeInvalid
+	}
+	return s.confirmBinding(ctx, expectedServerID, &bindingConversation{adapterID, peerType, peerID}, code, platformType, accountID, displayName)
+}
+
+func (s *Store) confirmBinding(ctx context.Context, expectedServerID string, conversation *bindingConversation, code, platformType, accountID, displayName string) (Binding, error) {
 	code, platformType, accountID = strings.TrimSpace(strings.ToUpper(code)), strings.TrimSpace(strings.ToLower(platformType)), strings.TrimSpace(accountID)
 	displayName = strings.TrimSpace(displayName)
 	if code == "" || platformType == "" || accountID == "" || len(platformType) > 48 || len(accountID) > 128 || len(displayName) > 255 {
@@ -82,8 +118,40 @@ func (s *Store) ConfirmBinding(ctx context.Context, code, platformType, accountI
 		query += ` FOR UPDATE`
 	}
 	err = tx.QueryRowContext(ctx, s.query(query), code).Scan(&playerUUID, &serverID, &allowedGroup, &expires, &attempts, &maxAttempts, &consumed)
-	if err != nil || consumed.Valid || !time.Now().UTC().Before(expires) || attempts >= maxAttempts {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Binding{}, ErrChallengeInvalid
+	}
+	if err != nil {
+		return Binding{}, err
+	}
+	if (conversation == nil && expectedServerID != serverID) || (conversation != nil && expectedServerID != "" && expectedServerID != serverID) || consumed.Valid || !time.Now().UTC().Before(expires) || attempts >= maxAttempts {
+		return Binding{}, ErrChallengeInvalid
+	}
+	// The server row also serializes quota checks across distinct challenges on
+	// databases with multiple writers. Disabled servers cannot consume challenges.
+	if serverID != "" {
+		var enabled bool
+		query := `SELECT enabled FROM records WHERE kind='servers' AND id=?`
+		if s.dialect != "sqlite" {
+			query += ` FOR UPDATE`
+		}
+		err = tx.QueryRowContext(ctx, s.query(query), serverID).Scan(&enabled)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !enabled {
+			return Binding{}, ErrChallengeInvalid
+		}
+		if err != nil {
+			return Binding{}, err
+		}
+	}
+	if conversation != nil {
+		var active int
+		err = tx.QueryRowContext(ctx, s.query(`SELECT 1 FROM server_social_groups sg JOIN records r ON r.id=sg.server_id AND r.kind='servers' AND r.enabled=TRUE WHERE sg.server_id=? AND sg.adapter_id=? AND sg.peer_type=? AND sg.peer_id=? AND sg.enabled=TRUE`), serverID, conversation.adapterID, conversation.peerType, conversation.peerID).Scan(&active)
+		if serverID == "" || errors.Is(err, sql.ErrNoRows) {
+			return Binding{}, ErrChallengeInvalid
+		}
+		if err != nil {
+			return Binding{}, err
+		}
 	}
 	// Increment attempts for every well-formed attempt. A uniqueness conflict does
 	// not reveal which identity already owns the platform account.
@@ -97,7 +165,7 @@ func (s *Store) ConfirmBinding(ctx context.Context, code, platformType, accountI
 		return Binding{}, reason
 	}
 	var samePlayerPlatform int
-	err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM player_bindings WHERE player_uuid=? AND platform_type=?`), playerUUID, platformType).Scan(&samePlayerPlatform)
+	err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM player_bindings WHERE player_uuid=? AND platform_type=? AND server_id=?`), playerUUID, platformType, serverID).Scan(&samePlayerPlatform)
 	if err != nil {
 		return Binding{}, err
 	}
@@ -105,7 +173,7 @@ func (s *Store) ConfirmBinding(ctx context.Context, code, platformType, accountI
 		return reject(ErrBindingConflict)
 	}
 	var platformCount int
-	err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(DISTINCT platform_type) FROM player_bindings WHERE player_uuid=?`), playerUUID).Scan(&platformCount)
+	err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(DISTINCT platform_type) FROM player_bindings WHERE player_uuid=? AND server_id=?`), playerUUID, serverID).Scan(&platformCount)
 	if err != nil {
 		return Binding{}, err
 	}
@@ -113,13 +181,27 @@ func (s *Store) ConfirmBinding(ctx context.Context, code, platformType, accountI
 		return reject(ErrCrossPlatformConfirmationRequired)
 	}
 	var accountPlayers int
-	err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(DISTINCT player_uuid) FROM player_bindings WHERE platform_type=? AND account_id=?`), platformType, accountID).Scan(&accountPlayers)
+	err = tx.QueryRowContext(ctx, s.query(`SELECT COUNT(DISTINCT player_uuid) FROM player_bindings WHERE platform_type=? AND account_id=? AND server_id=?`), platformType, accountID, serverID).Scan(&accountPlayers)
 	if err != nil {
 		return Binding{}, err
 	}
-	limit, err := s.maxPlayersPerAccountTx(ctx, tx)
-	if err != nil {
-		return Binding{}, err
+	limit := model.DefaultMaxPlayersPerAccount
+	if serverID != "" {
+		err = tx.QueryRowContext(ctx, s.query(`SELECT max_players_per_account FROM server_binding_settings WHERE server_id=?`), serverID).Scan(&limit)
+		if errors.Is(err, sql.ErrNoRows) {
+			limit = model.DefaultMaxPlayersPerAccount
+			err = nil
+		}
+		if err != nil {
+			return Binding{}, err
+		}
+		limit = model.ClampPlayersPerAccount(limit)
+	} else {
+		// Development fixtures without a server retain the legacy global policy.
+		limit, err = s.maxPlayersPerAccountTx(ctx, tx)
+		if err != nil {
+			return Binding{}, err
+		}
 	}
 	if accountPlayers >= limit {
 		return reject(ErrBindingLimit)
@@ -129,10 +211,18 @@ func (s *Store) ConfirmBinding(ctx context.Context, code, platformType, accountI
 	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO player_bindings(id,player_uuid,server_id,platform_type,account_id,display_name,bound_at) VALUES(?,?,?,?,?,?,?)`), id, playerUUID, serverID, platformType, accountID, displayName, now); err != nil {
 		return Binding{}, ErrBindingConflict
 	}
-	if _, err = tx.ExecContext(ctx, s.query(`UPDATE binding_challenges SET consumed_at=? WHERE code=? AND consumed_at IS NULL`), now, code); err != nil {
+	consumption, err := tx.ExecContext(ctx, s.query(`UPDATE binding_challenges SET consumed_at=? WHERE code=? AND consumed_at IS NULL`), now, code)
+	if err != nil {
 		return Binding{}, err
 	}
-	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO binding_audit(id,action,player_uuid,platform_type,account_id,occurred_at,detail) VALUES(?,?,?,?,?,?,?)`), uuid.NewString(), "bind", playerUUID, platformType, accountID, now, ""); err != nil {
+	consumedCount, err := consumption.RowsAffected()
+	if err != nil {
+		return Binding{}, err
+	}
+	if consumedCount != 1 {
+		return Binding{}, ErrChallengeInvalid
+	}
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO binding_audit(id,action,player_uuid,platform_type,account_id,occurred_at,detail,server_id) VALUES(?,?,?,?,?,?,?,?)`), uuid.NewString(), "bind", playerUUID, platformType, accountID, now, "", serverID); err != nil {
 		return Binding{}, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -142,7 +232,19 @@ func (s *Store) ConfirmBinding(ctx context.Context, code, platformType, accountI
 }
 
 func (s *Store) ListBindings(ctx context.Context) ([]Binding, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,player_uuid,server_id,platform_type,account_id,display_name,bound_at FROM player_bindings ORDER BY bound_at DESC`)
+	return s.listBindings(ctx, "")
+}
+
+func (s *Store) ListBindingsForServer(ctx context.Context, serverID string) ([]Binding, error) {
+	return s.listBindings(ctx, serverID)
+}
+
+func (s *Store) listBindings(ctx context.Context, serverID string) ([]Binding, error) {
+	statement := `SELECT id,player_uuid,server_id,platform_type,account_id,display_name,bound_at FROM player_bindings`
+	statement += ` WHERE server_id=?`
+	args := []any{serverID}
+	statement += ` ORDER BY bound_at DESC`
+	rows, err := s.db.QueryContext(ctx, s.query(statement), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -159,32 +261,64 @@ func (s *Store) ListBindings(ctx context.Context) ([]Binding, error) {
 }
 
 func (s *Store) DeleteBinding(ctx context.Context, id string) error {
+	return s.deleteBinding(ctx, "", id)
+}
+
+func (s *Store) DeleteBindingForServer(ctx context.Context, serverID, id string) error {
+	if serverID == "" {
+		return ErrBindingNotFound
+	}
+	return s.deleteBinding(ctx, serverID, id)
+}
+
+func (s *Store) deleteBinding(ctx context.Context, serverID, id string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var b Binding
-	err = tx.QueryRowContext(ctx, s.query(`SELECT id,player_uuid,platform_type,account_id FROM player_bindings WHERE id=?`), id).Scan(&b.ID, &b.PlayerUUID, &b.PlatformType, &b.AccountID)
+	err = tx.QueryRowContext(ctx, s.query(`SELECT id,player_uuid,server_id,platform_type,account_id FROM player_bindings WHERE id=? AND server_id=?`), id, serverID).Scan(&b.ID, &b.PlayerUUID, &b.ServerID, &b.PlatformType, &b.AccountID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrBindingNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM player_bindings WHERE id=?`), id); err != nil {
+	res, err := tx.ExecContext(ctx, s.query(`DELETE FROM player_bindings WHERE id=? AND server_id=?`), id, serverID)
+	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO binding_audit(id,action,player_uuid,platform_type,account_id,occurred_at,detail) VALUES(?,?,?,?,?,?,?)`), uuid.NewString(), "unbind", b.PlayerUUID, b.PlatformType, b.AccountID, time.Now().UTC(), ""); err != nil {
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != 1 {
+		return ErrBindingNotFound
+	}
+	if _, err = tx.ExecContext(ctx, s.query(`INSERT INTO binding_audit(id,action,player_uuid,platform_type,account_id,occurred_at,detail,server_id) VALUES(?,?,?,?,?,?,?,?)`), uuid.NewString(), "unbind", b.PlayerUUID, b.PlatformType, b.AccountID, time.Now().UTC(), "", b.ServerID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
 func (s *Store) IsPlayerBound(ctx context.Context, playerUUID string) (bool, error) {
+	return s.IsPlayerBoundForServer(ctx, "", playerUUID)
+}
+
+func (s *Store) IsPlayerBoundForServer(ctx context.Context, serverID, playerUUID string) (bool, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM player_bindings WHERE player_uuid=?`), playerUUID).Scan(&count)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM player_bindings WHERE server_id=? AND player_uuid=?`), serverID, playerUUID).Scan(&count)
 	return count > 0, err
+}
+
+func (s *Store) SocialAccountForPlayer(ctx context.Context, serverID, playerUUID string) (Binding, error) {
+	var b Binding
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,player_uuid,server_id,platform_type,account_id,display_name,bound_at FROM player_bindings WHERE server_id=? AND player_uuid=? ORDER BY bound_at,id LIMIT 1`), serverID, playerUUID).Scan(&b.ID, &b.PlayerUUID, &b.ServerID, &b.PlatformType, &b.AccountID, &b.DisplayName, &b.BoundAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Binding{}, ErrBindingNotFound
+	}
+	return b, err
 }
 
 // MaxPlayersPerAccount 读取管理员配置的单账号可绑定玩家上限。
@@ -230,22 +364,35 @@ func (s *Store) SetMaxPlayersPerAccount(ctx context.Context, value int) (int, er
 }
 
 func (s *Store) BindingAudit(ctx context.Context, limit int) ([]map[string]any, error) {
+	return s.bindingAudit(ctx, "", limit)
+}
+
+func (s *Store) BindingAuditForServer(ctx context.Context, serverID string, limit int) ([]map[string]any, error) {
+	return s.bindingAudit(ctx, serverID, limit)
+}
+
+func (s *Store) bindingAudit(ctx context.Context, serverID string, limit int) ([]map[string]any, error) {
 	if limit < 1 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, s.query(`SELECT action,player_uuid,platform_type,account_id,occurred_at,detail FROM binding_audit ORDER BY occurred_at DESC LIMIT ?`), limit)
+	statement := `SELECT action,player_uuid,platform_type,account_id,occurred_at,detail,server_id FROM binding_audit`
+	statement += ` WHERE server_id=?`
+	args := []any{serverID}
+	statement += ` ORDER BY occurred_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, s.query(statement), args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []map[string]any{}
 	for rows.Next() {
-		var action, player, platform, account, detail string
+		var action, player, platform, account, detail, server string
 		var at time.Time
-		if err = rows.Scan(&action, &player, &platform, &account, &at, &detail); err != nil {
+		if err = rows.Scan(&action, &player, &platform, &account, &at, &detail, &server); err != nil {
 			return nil, err
 		}
-		items = append(items, map[string]any{"action": action, "playerUuid": player, "platformType": platform, "accountId": account, "occurredAt": at, "detail": detail})
+		items = append(items, map[string]any{"action": action, "playerUuid": player, "platformType": platform, "accountId": account, "occurredAt": at, "detail": detail, "serverId": server})
 	}
 	return items, rows.Err()
 }

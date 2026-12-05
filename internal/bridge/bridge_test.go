@@ -67,6 +67,9 @@ func newTestStack(t *testing.T) (*store.Store, *Manager, *Router, *captureSocial
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := db.SetServerSocialGroup(ctx, server.ID, model.ServerSocialGroup{AdapterID: adapter.ID, PeerType: "group", PeerID: "999", Linked: true, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
 	rule, err := db.Save(ctx, store.Record{
 		Kind:    "sync-rules",
 		Name:    "官方群 <-> 生存服",
@@ -85,7 +88,7 @@ func newTestStack(t *testing.T) (*store.Store, *Manager, *Router, *captureSocial
 }
 
 // dialPlugin connects a simulated original plugin and completes the handshake.
-func dialPlugin(t *testing.T, manager *Manager, token string) *websocket.Conn {
+func dialPlugin(t *testing.T, manager *Manager, token string, serverIDs ...string) *websocket.Conn {
 	t.Helper()
 	server := httptest.NewServer(manager)
 	t.Cleanup(server.Close)
@@ -116,6 +119,13 @@ func dialPlugin(t *testing.T, manager *Manager, token string) *websocket.Conn {
 	connectionID, _ := hello["session_id"].(string)
 	nonce, _ := hello["token"].(string)
 	serverID := servers[0].ID
+	if len(serverIDs) > 0 {
+		serverID = serverIDs[0]
+	}
+	record, err := manager.db.Get(context.Background(), "servers", serverID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	timestamp := time.Now().Unix()
 	if err := conn.WriteJSON(map[string]any{
 		"op": OpIdentify, "protocol_version": ProtocolVersion, "connection_id": connectionID,
@@ -132,7 +142,7 @@ func dialPlugin(t *testing.T, manager *Manager, token string) *websocket.Conn {
 	if op, _ := success["op"].(float64); OpCode(op) != OpIdentifySuccess {
 		t.Fatalf("expected IdentifySuccess, got %#v", success)
 	}
-	if success["server_name"] != "生存服" {
+	if success["server_name"] != record.Name {
 		t.Fatalf("unexpected server_name: %#v", success)
 	}
 	return conn
@@ -494,7 +504,7 @@ func TestRequiredBindingRejectsUnboundAndAllowsBoundPlayer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.ConfirmBinding(context.Background(), challenge.Code, "onebot11", "qq-required", "Steve", ""); err != nil {
+	if _, err = db.ConfirmBindingForServer(context.Background(), serverID, challenge.Code, "onebot11", "qq-required", "Steve", ""); err != nil {
 		t.Fatal(err)
 	}
 	if join("bound") {

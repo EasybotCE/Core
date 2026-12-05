@@ -61,9 +61,19 @@ func TestWebhookToPersistentCommandReplyAndAdminSimulation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	server, err := application.NewRecords(db).Create(ctx, model.Record{Kind: "servers", Name: "测试服务器", Detail: `{}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: adapter.ID, PeerType: "group", PeerID: "g", Name: "g"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SetServerSocialGroup(ctx, server.ID, model.ServerSocialGroup{AdapterID: adapter.ID, PeerType: "group", PeerID: "g", Linked: true, Enabled: false, CommandsEnabled: false}); err != nil {
+		t.Fatal(err)
+	}
 	commandConfig := application.TextCommand{Keyword: "hi", Prefix: "/", Match: "exact", Permission: "all", Reply: "hello {senderId}", PerMinute: 20, MaxArgs: 0}
 	raw, _ := json.Marshal(commandConfig)
-	item, err := application.NewRecords(db).Create(ctx, model.Record{Kind: "commands", Name: "测试回复", Detail: string(raw), Enabled: true})
+	item, err := application.NewRecords(db).Create(ctx, model.Record{Kind: "commands", ServerID: server.ID, Name: "测试回复", Detail: string(raw), Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +158,9 @@ func TestWebhookToPersistentCommandReplyAndAdminSimulation(t *testing.T) {
 	if err != nil || !g.Enabled || !g.CommandsEnabled {
 		t.Fatalf("activation not persisted: %+v %v", g, err)
 	}
+	if err = db.SetServerSocialGroup(ctx, server.ID, model.ServerSocialGroup{AdapterID: adapter.ID, PeerType: "group", PeerID: "g", Linked: true, Enabled: true, CommandsEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
 	if w := request(callback, activation, false); w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
 	}
@@ -168,10 +181,10 @@ func TestWebhookToPersistentCommandReplyAndAdminSimulation(t *testing.T) {
 	}
 	// Simulation is authenticated, has no send side effect or execution receipt.
 	simulation, _ := json.Marshal(types.Event{AdapterID: adapter.ID, Platform: "qqbot", Type: "message", MessageType: "group", PeerID: "g", SenderID: "u", Content: "/hi"})
-	if w := request("/api/v1/commands/"+item.ID+"/simulate", string(simulation), false); w.Code != 401 {
+	if w := request("/api/v1/servers/"+server.ID+"/commands/"+item.ID+"/simulate", string(simulation), false); w.Code != 401 {
 		t.Fatal(w.Code)
 	}
-	if w := request("/api/v1/commands/"+item.ID+"/simulate", string(simulation), true); w.Code != 200 || !strings.Contains(w.Body.String(), `"allowed":true`) {
+	if w := request("/api/v1/servers/"+server.ID+"/commands/"+item.ID+"/simulate", string(simulation), true); w.Code != 200 || !strings.Contains(w.Body.String(), `"allowed":true`) {
 		t.Fatal(w.Code, w.Body)
 	}
 	select {
@@ -183,8 +196,16 @@ func TestWebhookToPersistentCommandReplyAndAdminSimulation(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].State != "accepted" {
 		t.Fatal(rows, err)
 	}
-	// Private/C2C and channel replies use their own platform endpoints.
-	db.SaveSocialGroup(ctx, model.SocialGroup{AdapterID: adapter.ID, PeerType: "channel", PeerID: "c", Name: "频道", Enabled: true, CommandsEnabled: true})
+	// Private/C2C and channel commands have explicit server scope and use their own platform endpoints.
+	if err = db.SetServerPrivateAccount(ctx, server.ID, adapter.ID, "u", true); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: adapter.ID, PeerType: "channel", PeerID: "c", Name: "频道"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SetServerSocialGroup(ctx, server.ID, model.ServerSocialGroup{AdapterID: adapter.ID, PeerType: "channel", PeerID: "c", Linked: true, Enabled: true, CommandsEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
 	for _, body := range []string{`{"op":0,"t":"C2C_MESSAGE_CREATE","d":{"id":"private","content":"/hi","author":{"user_openid":"u"}}}`, `{"op":0,"t":"AT_MESSAGE_CREATE","d":{"id":"channel","content":"/hi","channel_id":"c","author":{"id":"u"}}}`} {
 		if w := request(callback, body, false); w.Code != 200 {
 			t.Fatal(w.Code, w.Body)

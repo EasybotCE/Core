@@ -3,6 +3,7 @@ package model
 import "time"
 
 type CommandAudit struct {
+	ServerID   string    `json:"serverId,omitempty"`
 	ID         string    `json:"id"`
 	CommandID  string    `json:"commandId"`
 	AdapterID  string    `json:"adapterId"`

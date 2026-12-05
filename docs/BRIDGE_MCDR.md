@@ -14,7 +14,7 @@ API 调用、v2 握手帧、插件与 Core 的操作字段、HTTP 管理接口�
 
 ## 已实现与边界
 
-Core 接收聊天、进退服、死亡和玩家状态事件；支持 `SEND_TO_CHAT` 广播及 `RUN_COMMAND` 请求/回执；支持心跳、身份认证、连接替换、离线状态和在线人数。消息规则由管理台的 sync-rules 记录控制。`RUN_COMMAND` 是高权限能力，无命令白名单或独立沙箱；插件返回的回执只表示已接收/提交，不代表游戏端命令效果已验证。
+Core 接收聊天、进退服、死亡和玩家状态事件；支持 `SEND_TO_CHAT` 广播及 `RUN_COMMAND` 请求/回执；支持心跳、身份认证、连接替换、离线状态和在线人数。消息转发由既有 `sync-rules` 记录和启用的服务器会话关联共同控制；当前管理台没有同步规则入口。`RUN_COMMAND` 是高权限能力，无命令白名单或独立沙箱；插件返回的回执只表示已接收/提交，不代表游戏端命令效果已验证。
 
 本地 Go 测试覆盖挑战认证、协议帧重放拒绝、错误令牌拒绝、状态更新、命令超时及连接生命周期。模拟测试不等于外部插件真实互通。当前没有可用真实 Minecraft 测试服/公网证书，因此插件实际加载、游戏内双向收发、公网 TLS 和命令安全验收仍待人工完成。
 
@@ -24,12 +24,12 @@ Core 接收聊天、进退服、死亡和玩家状态事件；支持 `SEND_TO_CH
 管理员登录后可创建一个限时绑定挑战：
 
 ```http
-POST /api/v1/bindings/challenges
+POST /api/v1/servers/{serverId}/bindings/challenges
 Content-Type: application/json
 
-{"playerUuid":"<Minecraft UUID>","serverId":"<server record id>","groupId":"<allowed group id>","lifetimeSeconds":300,"maxAttempts":5}
+{"playerUuid":"<Minecraft UUID>","lifetimeSeconds":300,"maxAttempts":5}
 ```
 
-响应中的验证码只能成功消费一次。玩家在指定 OneBot 群中发送 `绑定 <验证码>`，Core 将群成员身份与挑战中的玩家 UUID 建立关联。`groupId` 可选；若设置，其他群中的相同验证码将无法使用。限制服务器加入时，可在服务器记录详情 JSON 中设置 `requireBinding: true`，并可通过 `kickMessage` 设置拒绝提示。管理员可用 `GET /api/v1/bindings`、`DELETE /api/v1/bindings/{id}` 和 `GET /api/v1/bindings/audit` 管理与审计。
+响应中的验证码只能成功消费一次。玩家在已关联到该服务器且启用的群中发送 `绑定 <验证码>`，Core 按验证码的服务器归属校验当前适配器与群关联。共享群可完成另一台服务器的绑定，不要求该服务器是群内命令消费方。`groupId` 不再作为授权边界。限制服务器加入时，可在服务器 detail 中设置 `requireBinding: true` 与 `kickMessage`。管理员通过 `/api/v1/servers/{serverId}/bindings` 的列表、删除和审计接口管理绑定；旧全局绑定入口返回 410。完整契约见 [服务器作用域](SERVER_SCOPE.md)。
 
 现阶段挑战由管理员创建，没有插件侧玩家自助命令；退群解绑及真实插件服验证未完成。上述能力需在管理会话认证后调用，真实平台账号/游戏服务器尚未验收。

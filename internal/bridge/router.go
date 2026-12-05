@@ -72,10 +72,6 @@ func (r *Router) OnMinecraftChat(serverID string, packet SyncMessagePacket) {
 		if route.ServerID != serverID || !route.allowsMCToSocial() {
 			continue
 		}
-		group, err := r.db.SocialGroup(context.Background(), route.AdapterID, "group", route.GroupID)
-		if err != nil || !group.Enabled {
-			continue
-		}
 		text := render(route.MinecraftFmt, defaultMinecraft, map[string]string{
 			"server":  serverName,
 			"player":  packet.Player.PlayerName,
@@ -140,6 +136,14 @@ func (r *Router) routes() []Route {
 			continue
 		}
 		if route.ServerID == "" || route.AdapterID == "" || route.GroupID == "" {
+			continue
+		}
+		server, err := r.db.Get(context.Background(), "servers", route.ServerID)
+		if err != nil || !server.Enabled {
+			continue
+		}
+		group, err := r.db.ServerSocialGroup(context.Background(), route.ServerID, route.AdapterID, "group", route.GroupID)
+		if err != nil || !group.Enabled {
 			continue
 		}
 		if route.Direction == "" {

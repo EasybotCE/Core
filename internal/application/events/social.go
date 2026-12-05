@@ -16,6 +16,10 @@ type SocialPolicy interface {
 	ObserveSocialGroup(context.Context, model.SocialGroup) error
 }
 
+type ServerConversationResolver interface {
+	ServerForConversation(context.Context, string, string, string) (string, error)
+}
+
 // SocialPipeline admits messages before any business consumer. Replay keys
 // include adapter, conversation and sender, and are bounded in time and size.
 type SocialPipeline struct {
@@ -38,7 +42,17 @@ func (p *SocialPipeline) Admit(ctx context.Context, adapterID string, e types.Ev
 	if e.MessageType != "group" && e.MessageType != "channel" && e.MessageType != "private" {
 		return false, nil
 	}
-	if p.policy != nil && e.MessageType != "private" && !isGroupActivation(e) {
+	linked, serverEnabled := false, false
+	if scoped, ok := p.policy.(interface {
+		ServerConversationPolicy(context.Context, string, string, string) (bool, bool, error)
+	}); ok && e.MessageType != "private" {
+		var err error
+		linked, serverEnabled, err = scoped.ServerConversationPolicy(ctx, adapterID, e.MessageType, e.PeerID)
+		if err != nil {
+			return false, err
+		}
+	}
+	if p.policy != nil && e.MessageType != "private" && !isGroupActivation(e) && !linked {
 		g, err := p.policy.SocialGroup(ctx, adapterID, e.MessageType, e.PeerID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, p.policy.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: adapterID, PeerType: e.MessageType, PeerID: e.PeerID, Name: e.PeerID})
@@ -46,9 +60,13 @@ func (p *SocialPipeline) Admit(ctx context.Context, adapterID string, e types.Ev
 		if err != nil {
 			return false, err
 		}
-		if !g.Enabled {
+		enabled := g.Enabled
+		if !enabled {
 			return false, nil
 		}
+	}
+	if linked && !serverEnabled && !isGroupActivation(e) {
+		return false, nil
 	}
 	id := e.ID
 	if id == "" {
