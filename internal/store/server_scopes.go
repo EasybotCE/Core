@@ -139,7 +139,16 @@ func (s *Store) SetServerSocialGroup(ctx context.Context, serverID string, g mod
 			return errors.New("允许的命令必须属于当前服务器")
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	// MySQL's default REPEATABLE READ takes gap locks on the primary key that the
+	// miss UPDATE probes. Two servers claiming a brand-new conversation would
+	// then hold compatible gaps and deadlock on their inserts. READ COMMITTED
+	// releases the search gap lock, so the unique command slot decides the race
+	// and the loser observes a duplicate-key conflict instead of error 1213.
+	var txOptions *sql.TxOptions
+	if s.dialect == "mysql" {
+		txOptions = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	tx, err := s.db.BeginTx(ctx, txOptions)
 	if err != nil {
 		return err
 	}
