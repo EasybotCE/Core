@@ -37,19 +37,15 @@ func TestServerScopedCommandsAndGroupsAreIsolated(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The association may be shared, but only one server can consume commands.
-	if err = db.SetServerSocialGroup(ctx, s1.ID, model.ServerSocialGroup{AdapterID: a1.ID, PeerType: "group", PeerID: "shared", Linked: true, Enabled: true, CommandsEnabled: true}); err != nil {
-		t.Fatal(err)
+	// Shared conversations keep independent command enablement per server.
+	for _, server := range []model.Record{s1, s2} {
+		if err = db.SetServerSocialGroup(ctx, server.ID, model.ServerSocialGroup{AdapterID: a1.ID, PeerType: "group", PeerID: "shared", Linked: true, Enabled: true, CommandsEnabled: true}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err = db.ServerForConversation(ctx, a1.ID, "group", "shared"); err != nil {
-		t.Fatal(err)
-	}
-	if err = db.SetServerSocialGroup(ctx, s2.ID, model.ServerSocialGroup{AdapterID: a1.ID, PeerType: "group", PeerID: "shared", Linked: true, Enabled: true, CommandsEnabled: true}); err == nil {
-		t.Fatal("second active command consumer should be rejected as ambiguous")
-	}
-	serverID, err := db.ServerForConversation(ctx, a1.ID, "group", "shared")
-	if err != nil || serverID != s1.ID {
-		t.Fatalf("consumer=%q err=%v want %q", serverID, err, s1.ID)
+	consumers, err := db.ServerIDsForConversation(ctx, a1.ID, "group", "shared")
+	if err != nil || len(consumers) != 2 {
+		t.Fatalf("consumers=%v err=%v", consumers, err)
 	}
 
 	cmd1, err := db.Save(ctx, model.Record{Kind: "commands", ServerID: s1.ID, Name: "one", Detail: `{}`, Enabled: true})

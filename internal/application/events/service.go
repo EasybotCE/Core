@@ -3,7 +3,6 @@ package events
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -99,15 +98,6 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 		return nil
 	}
 	if h.socialProcessor != nil {
-		if h.socialPipeline != nil {
-			if resolver, ok := h.socialPipeline.policy.(ServerConversationResolver); ok {
-				if serverID, resolveErr := resolver.ServerForConversation(h.ctx, id, event.MessageType, event.PeerID); resolveErr == nil {
-					event.ServerID = serverID
-				} else if !errors.Is(resolveErr, sql.ErrNoRows) {
-					return resolveErr
-				}
-			}
-		}
 		if err := h.socialProcessor(event); err != nil {
 			if h.socialPipeline != nil {
 				h.socialPipeline.Forget(id, event)

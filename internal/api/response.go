@@ -21,10 +21,6 @@ func decode(w http.ResponseWriter, r *http.Request, target any) bool {
 }
 
 func writeStoreError(w http.ResponseWriter, err error) {
-	if errors.Is(err, model.ErrConversationCommandConflict) {
-		writeJSON(w, http.StatusConflict, map[string]string{"code": "conversation_command_conflict", "message": err.Error()})
-		return
-	}
 	var dependency *model.RecordDependencyError
 	if errors.As(err, &dependency) {
 		writeJSON(w, http.StatusConflict, map[string]any{"code": "record_in_use", "message": dependency.Error(), "dependency": dependency})

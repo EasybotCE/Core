@@ -23,11 +23,25 @@ func (s *server) withServerScope(next http.HandlerFunc) http.HandlerFunc {
 
 type serverView struct {
 	model.Record
-	Bridge bridge.Status `json:"bridge"`
+	Bridge     bridge.Status `json:"bridge"`
+	GroupCount int           `json:"groupCount"`
 }
 
-func (s *server) viewServer(item model.Record) (serverView, error) {
+func (s *server) viewServer(ctx context.Context, item model.Record) (serverView, error) {
 	view := serverView{Record: item, Bridge: bridge.Status{ServerID: item.ID, ServerName: item.Name, State: "unavailable"}}
+	storage, err := s.scoped()
+	if err != nil {
+		return view, err
+	}
+	groups, err := storage.ServerGroupDirectory(ctx, item.ID)
+	if err != nil {
+		return view, err
+	}
+	for _, group := range groups {
+		if group.Linked {
+			view.GroupCount++
+		}
+	}
 	if s.serverService.Available() {
 		status, err := s.serverService.Status(item.ID)
 		if err != nil {
@@ -46,7 +60,7 @@ func (s *server) listServers(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]serverView, 0, len(items))
 	for _, item := range items {
-		view, err := s.viewServer(item)
+		view, err := s.viewServer(r.Context(), item)
 		if err != nil {
 			writeStoreError(w, err)
 			return
@@ -62,7 +76,7 @@ func (s *server) getServer(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	view, err := s.viewServer(item)
+	view, err := s.viewServer(r.Context(), item)
 	if err != nil {
 		writeStoreError(w, err)
 		return

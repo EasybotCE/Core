@@ -20,6 +20,8 @@ type LogSettings struct {
 }
 
 type LogFilter struct {
+	ServerID  string
+	AdapterID string
 	Level     string
 	Component string
 	RequestID string

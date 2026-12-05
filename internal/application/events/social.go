@@ -16,10 +16,6 @@ type SocialPolicy interface {
 	ObserveSocialGroup(context.Context, model.SocialGroup) error
 }
 
-type ServerConversationResolver interface {
-	ServerForConversation(context.Context, string, string, string) (string, error)
-}
-
 // SocialPipeline admits messages before any business consumer. Replay keys
 // include adapter, conversation and sender, and are bounded in time and size.
 type SocialPipeline struct {

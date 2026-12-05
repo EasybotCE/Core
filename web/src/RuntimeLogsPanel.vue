@@ -10,8 +10,12 @@ const props = defineProps<{
   logsOffset: number
   logStatus: LogStatus | null
   savingLogSettings: boolean
+  servers: { id: string; name: string }[]
+  adapters: { id: string; name: string }[]
 }>()
 
+const serverId = defineModel<string>('serverId', { required: true })
+const adapterId = defineModel<string>('adapterId', { required: true })
 const query = defineModel<string>('query', { required: true })
 const level = defineModel<string>('level', { required: true })
 const component = defineModel<string>('component', { required: true })
@@ -48,6 +52,8 @@ const emit = defineEmits<{
     <div class="log-filters">
       <div class="log-filter-main">
         <input v-model="query" placeholder="搜索日志内容" @keyup.enter="emit('filter')" />
+        <select v-model="serverId" aria-label="服务器筛选"><option value="">全部服务器</option><option v-for="server in servers" :key="server.id" :value="server.id">{{ server.name }}</option></select>
+        <select v-model="adapterId" aria-label="适配器筛选"><option value="">全部适配器</option><option v-for="adapter in adapters" :key="adapter.id" :value="adapter.id">{{ adapter.name }}</option></select>
         <select v-model="level" aria-label="日志级别"><option value="">全部级别</option><option value="error">错误</option><option value="warn">警告</option><option value="info">信息</option><option value="debug">调试</option></select>
         <button class="btn-secondary compact" @click="emit('filter')"><Search :size="14" />筛选</button>
       </div>

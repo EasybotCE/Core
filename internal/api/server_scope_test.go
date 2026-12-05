@@ -131,10 +131,7 @@ func TestServerScopeAPIContract(t *testing.T) {
 	link := model.ServerSocialGroup{Linked: true, Enabled: true, CommandsEnabled: true, AllowedCommands: []string{c1.ID}}
 	invoke("PUT", base1+groupPath, link, 200, true)
 	link.AllowedCommands = []string{c2.ID}
-	conflict := invoke("PUT", base2+groupPath, link, 409, true)
-	if !strings.Contains(conflict.Body.String(), "conversation_command_conflict") {
-		t.Fatal(conflict.Body.String())
-	}
+	invoke("PUT", base2+groupPath, link, 200, true)
 	link.CommandsEnabled = false
 	invoke("PUT", base2+groupPath, link, 200, true)
 	link.AllowedCommands = []string{c1.ID}
@@ -142,6 +139,15 @@ func TestServerScopeAPIContract(t *testing.T) {
 	peer, err := db.ServerSocialGroup(ctx, two.ID, adapter.ID, "group", "shared")
 	if err != nil || len(peer.AllowedCommands) != 1 || peer.AllowedCommands[0] != c2.ID || peer.CommandsEnabled {
 		t.Fatal(peer, err)
+	}
+	var linkedViews []serverView
+	if err = json.Unmarshal(invoke("GET", "/api/v1/servers", nil, 200, true).Body.Bytes(), &linkedViews); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range linkedViews {
+		if (view.ID == one.ID || view.ID == two.ID) && view.GroupCount != 1 {
+			t.Fatalf("server group count: %#v", view)
+		}
 	}
 
 	event := types.Event{ServerID: two.ID, AdapterID: adapter.ID, Platform: "qq", Type: "message", MessageType: "group", PeerID: "shared", SenderID: "u", Content: "/hi"}
@@ -151,12 +157,12 @@ func TestServerScopeAPIContract(t *testing.T) {
 		t.Fatal(decision, err)
 	}
 	invoke("POST", base2+"/commands/"+c1.ID+"/simulate", event, 400, true)
-	invoke("POST", base2+"/commands/diagnose", map[string]any{"event": event}, 400, true)
+	invoke("POST", base2+"/commands/diagnose", map[string]any{"event": event}, 200, true)
 	invoke("POST", base1+"/commands/validate", map[string]any{"detail": command.Detail}, 200, true)
 
 	privatePath := "/private-accounts/" + adapter.ID + "/private-u"
 	invoke("PUT", base1+privatePath, map[string]bool{"enabled": true}, 200, true)
-	invoke("PUT", base2+privatePath, map[string]bool{"enabled": true}, 409, true)
+	invoke("PUT", base2+privatePath, map[string]bool{"enabled": true}, 200, true)
 	w = invoke("GET", base1+"/groups", nil, 200, true)
 	if !strings.Contains(w.Body.String(), "private-u") {
 		t.Fatal(w.Body.String())

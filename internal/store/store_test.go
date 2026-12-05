@@ -209,6 +209,16 @@ func TestRuntimeLogsFilteringRedactionAndRetention(t *testing.T) {
 	if err := db.WriteLog(ctx, runtime.LogEntry{ID: "new-2", Time: time.Now().UTC().Add(time.Millisecond), Level: "warn", Source: "runtime", Message: "retained"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.WriteLog(ctx, runtime.LogEntry{ID: "server-a", Time: time.Now().UTC().Add(2 * time.Millisecond), Level: "info", Source: "bridge", Message: `event "server_id"="server-a" "adapter_id"="adapter-a"`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WriteLog(ctx, runtime.LogEntry{ID: "server-b", Time: time.Now().UTC().Add(3 * time.Millisecond), Level: "info", Source: "bridge", Message: `event "server_id"="server-b" "adapter"="adapter-a"`}); err != nil {
+		t.Fatal(err)
+	}
+	scopedLogs, scopedTotal, filterErr := db.ListLogs(ctx, LogFilter{ServerID: "server-a", AdapterID: "adapter-a", Limit: 10})
+	if filterErr != nil || scopedTotal != 1 || len(scopedLogs) != 1 || scopedLogs[0].ID != "server-a" {
+		t.Fatalf("scoped log filters: items=%#v total=%d error=%v", scopedLogs, scopedTotal, filterErr)
+	}
 	logs, total, err := db.ListLogs(ctx, LogFilter{Query: "request", Limit: 10})
 	if err != nil || total != 1 || len(logs) != 1 {
 		t.Fatalf("filtered log query: items=%#v total=%d error=%v", logs, total, err)
@@ -218,7 +228,7 @@ func TestRuntimeLogsFilteringRedactionAndRetention(t *testing.T) {
 		t.Fatalf("retention cleanup removed %d, error %v", removed, err)
 	}
 	logs, total, err = db.ListLogs(ctx, LogFilter{Limit: 10})
-	if err != nil || total != 2 || len(logs) != 2 {
+	if err != nil || total != 4 || len(logs) != 4 {
 		t.Fatalf("retention result: items=%#v total=%d error=%v", logs, total, err)
 	}
 	for _, entry := range logs {

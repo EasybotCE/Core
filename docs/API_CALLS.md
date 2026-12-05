@@ -76,11 +76,11 @@ curl -b cookies.txt -X POST "$BASE/api/v1/servers/<server-record-id>/token"
 
 ## 4. 配置 Minecraft 与社交群同步
 
-服务器列表使用 `GET /api/v1/servers`，每条记录附带 `bridge` 实时状态；详情和基础设置使用 `GET/PUT /api/v1/servers/{serverId}`。没有 Bridge 运行时时，列表中的状态为 `unavailable`，不以 enabled 推断在线。
+服务器列表使用 `GET /api/v1/servers`，每条记录附带 `bridge` 实时状态及 `groupCount`（当前服务器已关联会话数）；详情和基础设置使用 `GET/PUT /api/v1/servers/{serverId}`。没有 Bridge 运行时时，列表中的状态为 `unavailable`，不以 enabled 推断在线。
 
-服务器群/频道与私聊关联使用 `GET /api/v1/servers/{serverId}/groups` 和 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}`，关联上独立保存 linked、enabled、commandsEnabled、allowedCommands。一个会话可关联多台服务器，同时最多一台开启命令；冲突返回 409。命令、身份、绑定接口及示例见 [服务器作用域契约](SERVER_SCOPE.md)。现有前端接入属于后续 P3–P6。
+服务器群/频道与私聊关联使用 `GET /api/v1/servers/{serverId}/groups` 和 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}`，关联上独立保存 linked、enabled、commandsEnabled、allowedCommands。同一会话可以关联多台服务器，各服务器设置互相独立。命令、身份、绑定接口及示例见[服务器作用域契约](SERVER_SCOPE.md)；管理界面在服务器详情中配置这些项目。
 
-Core 通过 `sync-rules` 记录把一个 Minecraft 服务器与一个已启用的社交群连接起来。配置中的 `adapterId` 是适配器记录 ID，`groupId` 是适配器对应的群 ID。
+聊天转发仍可使用 `sync-rules` 记录关联 Minecraft 服务器与社交群；服务器的命令功能、允许命令及会话开关则由服务器群组关联独立管理。配置中的 `adapterId` 是适配器记录 ID，`groupId` 是适配器对应的群 ID。
 
 1. 创建并启动可用的社交适配器。
 2. 用 `GET /api/v1/social/groups?adapterId=<adapter-id>` 发现或读取群/频道；随后通过 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}` 设置 `linked:true`、`enabled:true`。每服务器的 `commandsEnabled` 与 `allowedCommands` 也在该关联上保存；聊天同步不要求启用命令。
@@ -377,7 +377,7 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `/api/v1/servers/{serverId}/groups/*`、`/private-accounts/*` | 服务器独立会话关联、开关与命令范围，详见服务器作用域契约 |
 | `/api/v1/servers/{serverId}/bindings/*` | 服务器绑定管理，详见第 9 节 |
 | `/api/v1/servers/{serverId}/commands/*`、`/records/command-identities/*` | 服务器命令、身份、校验、模拟、诊断与审计；模拟不会执行。旧全局命令/绑定和通用 records 中的命令/身份读写返回 410 |
-| `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置 |
+| `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置；日志查询支持 `serverId`、`adapterId`、`level`、`component`、`requestId`、`q`、`from`、`to` 分页筛选 |
 | `POST /callbacks/qq/{id}` | QQ 官方 Bot 平台回调；使用平台 Ed25519 验签，不使用管理 cookie，也不是 Minecraft 插件 API |
 
 错误通常返回 JSON `{"message":"..."}`；通用参数校验可能返回 `{"code":"validation_error","message":"..."}`。常见 HTTP 状态：`400` 请求/配置错误、`401` 未登录或登录失败、`404` 记录不存在、`409` 记录依赖冲突、`429` 频率限制、`503` 运行时不可用或目标离线。具体路由还可能返回适配器平台错误字段 `code` 和 `retryable`。

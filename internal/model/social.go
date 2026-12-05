@@ -1,11 +1,8 @@
 package model
 
 import (
-	"errors"
 	"time"
 )
-
-var ErrConversationCommandConflict = errors.New("同一会话只能由一台服务器处理命令，请先关闭另一台服务器的会话命令")
 
 // SocialGroup scopes preferences to a concrete adapter and conversation type.
 // A discovered conversation is disabled until an administrator opts it in.

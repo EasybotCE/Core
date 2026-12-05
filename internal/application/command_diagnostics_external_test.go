@@ -158,11 +158,11 @@ func TestServerDiagnosticsResolveConsumerAndIgnoreClaimedServer(t *testing.T) {
 	if _, err = service.SimulateForServer(ctx, first.ServerID, second.ID, event); err == nil {
 		t.Fatal("saved command from another server was simulated")
 	}
-	if _, err = service.SimulateForServer(ctx, secondServer.ID, second.ID, event); err == nil {
-		t.Fatal("associated non-consumer server was simulated")
+	if decision, err = service.SimulateForServer(ctx, secondServer.ID, second.ID, event); err != nil || decision.Allowed || decision.Reason != "group_commands_disabled" {
+		t.Fatalf("server-scoped inactive group simulation=%+v err=%v", decision, err)
 	}
-	if _, err = service.DiagnoseForServer(ctx, secondServer.ID, event); err == nil {
-		t.Fatal("associated non-consumer server was diagnosed as current owner")
+	if report, err := service.DiagnoseForServer(ctx, secondServer.ID, event); err != nil || report.ServerID != secondServer.ID {
+		t.Fatalf("server-scoped diagnosis=%+v err=%v", report, err)
 	}
 	for _, serverID := range []string{"", first.ServerID} {
 		report, diagnoseErr := service.DiagnoseForServer(ctx, serverID, event)
@@ -314,11 +314,7 @@ func TestPrivateCommandDiagnosticsMatchRuntimeServerPolicies(t *testing.T) {
 			decision, simErr := service.SimulateForServer(ctx, first.ServerID, first.ID, event)
 			report, diagnoseErr := service.DiagnoseForServer(ctx, first.ServerID, event)
 			draft, draftErr := service.SimulateDraftForServer(ctx, first.ServerID, first, event)
-			if state == "other_consumer" {
-				if simErr == nil || diagnoseErr == nil || draftErr == nil {
-					t.Fatalf("inactive private consumer accepted: simulate=%v diagnose=%v draft=%v", simErr, diagnoseErr, draftErr)
-				}
-			} else {
+			if true {
 				if simErr != nil || diagnoseErr != nil || draftErr != nil {
 					t.Fatalf("private simulate=%v diagnose=%v draft=%v", simErr, diagnoseErr, draftErr)
 				}
@@ -346,9 +342,9 @@ func TestPrivateCommandDiagnosticsMatchRuntimeServerPolicies(t *testing.T) {
 			wantCommand, wantServer, wantReply := first.ID, first.ServerID, "你好 用户 世界"
 			if state == "allowed" || state == "other_consumer" {
 				wantMessages = 1
-				if state == "other_consumer" {
-					wantCommand, wantServer, wantReply = second.ID, secondServer.ID, "second server reply"
-				}
+			}
+			if state == "other_consumer" {
+				wantCommand, wantServer, wantReply = second.ID, secondServer.ID, "second server reply"
 			}
 			audits, err := db.CommandAudits(ctx)
 			if err != nil || len(audits) != wantMessages || len(sender.messages) != wantMessages {
@@ -396,6 +392,9 @@ type failingCommandResolver struct {
 func (r failingCommandResolver) ServerForConversation(context.Context, string, string, string) (string, error) {
 	return "", r.err
 }
+func (r failingCommandResolver) ServerIDsForConversation(context.Context, string, string, string) ([]string, error) {
+	return nil, r.err
+}
 
 func TestCommandResolutionFailureStopsRuntimeAndDiagnostics(t *testing.T) {
 	db, _, sender, item, event := fixture(t)
@@ -407,7 +406,12 @@ func TestCommandResolutionFailureStopsRuntimeAndDiagnostics(t *testing.T) {
 	_, diagnoseErr := service.DiagnoseForServer(ctx, item.ServerID, event)
 	_, implicitDiagnoseErr := service.Diagnose(ctx, event)
 	runtimeErr := service.Handle(ctx, event)
-	for name, err := range map[string]error{"simulate": simErr, "draft": draftErr, "diagnose": diagnoseErr, "implicit diagnose": implicitDiagnoseErr, "runtime": runtimeErr} {
+	for name, err := range map[string]error{"scoped simulate": simErr, "scoped draft": draftErr, "scoped diagnose": diagnoseErr} {
+		if err != nil {
+			t.Fatalf("%s unnecessarily depended on global conversation resolution: %v", name, err)
+		}
+	}
+	for name, err := range map[string]error{"implicit diagnose": implicitDiagnoseErr, "runtime": runtimeErr} {
 		if !errors.Is(err, resolveErr) {
 			t.Fatalf("%s hid resolution failure: %v", name, err)
 		}

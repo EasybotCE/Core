@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"reflect"
-	"sync"
 	"testing"
 	"time"
 
@@ -38,8 +37,7 @@ func TestServerScopeContract(t *testing.T) {
 				name string
 				run  func(*testing.T, *scopeContractFixture)
 			}{
-				{"group-command-owner", func(t *testing.T, f *scopeContractFixture) { assertConversationOwnerContract(t, f, "group") }},
-				{"private-command-owner", func(t *testing.T, f *scopeContractFixture) { assertConversationOwnerContract(t, f, "private") }},
+				{"shared-group-isolation", assertSharedGroupIsolationContract},
 				{"allowlist-scope", assertAllowlistScopeContract},
 				{"command-references", assertCommandReferencesContract},
 				{"server-deletion", assertServerDeletionContract},
@@ -129,113 +127,33 @@ func (f *scopeContractFixture) count(t *testing.T, statement string, want int, a
 	}
 }
 
-func assertConversationOwnerContract(t *testing.T, f *scopeContractFixture, peerType string) {
+func assertSharedGroupIsolationContract(t *testing.T, f *scopeContractFixture) {
 	const peer = "shared-peer"
-	if peerType == "group" {
-		f.discover(t, 0, peerType, peer, "共享群")
-		for i := 0; i < 2; i++ {
-			if err := f.db.SetServerSocialGroup(f.ctx, f.servers[i].ID, f.link(i, peerType, peer, false)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	claim := func(i int, enabled bool) error {
-		if peerType == "private" {
-			return f.db.SetServerPrivateAccount(f.ctx, f.servers[i].ID, f.adapters[0].ID, peer, enabled)
-		}
-		return f.db.SetServerSocialGroup(f.ctx, f.servers[i].ID, f.link(i, peerType, peer, enabled))
-	}
-	type result struct {
-		index int
-		err   error
-	}
-	start := make(chan struct{})
-	results := make(chan result, 2)
-	var wg sync.WaitGroup
+	f.discover(t, 0, "group", peer, "共享群")
 	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			<-start
-			results <- result{i, claim(i, true)}
-		}(i)
-	}
-	close(start)
-	wg.Wait()
-	close(results)
-	winner, conflicts := -1, 0
-	for result := range results {
-		if result.err == nil {
-			if winner != -1 {
-				t.Fatal("two servers acquired one conversation's command slot")
-			}
-			winner = result.index
-		} else if errors.Is(result.err, model.ErrConversationCommandConflict) {
-			conflicts++
-		} else {
-			t.Fatalf("unexpected concurrent ownership error: %v", result.err)
+		if err := f.db.SetServerSocialGroup(f.ctx, f.servers[i].ID, f.link(i, "group", peer, true)); err != nil {
+			t.Fatalf("link server %d: %v", i, err)
 		}
 	}
-	if winner == -1 || conflicts != 1 {
-		t.Fatalf("concurrent ownership winner=%d conflicts=%d", winner, conflicts)
-	}
-	loser := 1 - winner
-	owner, err := f.db.ServerForConversation(f.ctx, f.adapters[0].ID, peerType, peer)
-	if err != nil || owner != f.servers[winner].ID {
-		t.Fatalf("resolved command owner=%q err=%v", owner, err)
-	}
-	f.count(t, `SELECT COUNT(*) FROM server_social_groups WHERE adapter_id=? AND peer_type=? AND peer_id=? AND command_slot=1`, 1, f.adapters[0].ID, peerType, peer)
-	winningState, err := f.db.ServerSocialGroup(f.ctx, owner, f.adapters[0].ID, peerType, peer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	losingState, err := f.db.ServerSocialGroup(f.ctx, f.servers[loser].ID, f.adapters[0].ID, peerType, peer)
-	if peerType == "group" {
-		if err != nil || losingState.CommandsEnabled || !losingState.Enabled || !reflect.DeepEqual(losingState.AllowedCommands, []string{f.commands[loser].ID}) {
-			t.Fatalf("failed UPDATE changed losing server state: %+v %v", losingState, err)
+	f.count(t, `SELECT COUNT(*) FROM server_social_groups WHERE adapter_id=? AND peer_type=? AND peer_id=?`, 2, f.adapters[0].ID, "group", peer)
+	for i := 0; i < 2; i++ {
+		group, err := f.db.ServerSocialGroup(f.ctx, f.servers[i].ID, f.adapters[0].ID, "group", peer)
+		if err != nil || !group.Linked || !group.Enabled || !group.CommandsEnabled || !reflect.DeepEqual(group.AllowedCommands, []string{f.commands[i].ID}) {
+			t.Fatalf("server %d group settings=%+v err=%v", i, group, err)
 		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("failed private INSERT left a row: %+v %v", losingState, err)
 	}
-	// This fresh INSERT conflict used to risk updating the other server on MySQL.
-	if err := f.db.SetServerSocialGroup(f.ctx, f.servers[2].ID, f.link(2, peerType, peer, true)); !errors.Is(err, model.ErrConversationCommandConflict) {
-		t.Fatalf("fresh insert conflict=%v", err)
-	}
-	if _, err := f.db.ServerSocialGroup(f.ctx, f.servers[2].ID, f.adapters[0].ID, peerType, peer); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("failed insert created another server's link: %v", err)
-	}
-	unchanged, err := f.db.ServerSocialGroup(f.ctx, owner, f.adapters[0].ID, peerType, peer)
-	if err != nil || !reflect.DeepEqual(unchanged, winningState) {
-		t.Fatalf("failed ownership claim modified winning server: before=%+v after=%+v err=%v", winningState, unchanged, err)
-	}
-	// Verify the database contract independently of the application prechecks.
-	_, err = f.db.db.ExecContext(f.ctx, f.db.query(`INSERT INTO server_social_groups(server_id,adapter_id,peer_type,peer_id,enabled,commands_enabled,allowed_commands,updated_at,command_slot) VALUES(?,?,?,?,TRUE,TRUE,'[]',?,1)`), f.servers[2].ID, f.adapters[0].ID, peerType, peer, time.Now().UTC())
-	if !isUniqueConstraint(err) {
-		t.Fatalf("database did not enforce unique command ownership: %v", err)
-	}
-	if err := claim(winner, false); err != nil {
+	first := f.link(0, "group", peer, false)
+	first.AllowedCommands = []string{}
+	if err := f.db.SetServerSocialGroup(f.ctx, f.servers[0].ID, first); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.ServerForConversation(f.ctx, f.adapters[0].ID, peerType, peer); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("disabled commands did not release ownership: %v", err)
+	one, err := f.db.ServerSocialGroup(f.ctx, f.servers[0].ID, f.adapters[0].ID, "group", peer)
+	if err != nil || one.CommandsEnabled || len(one.AllowedCommands) != 0 {
+		t.Fatalf("server A update not saved: %+v %v", one, err)
 	}
-	if err := claim(loser, true); err != nil {
-		t.Fatalf("another server could not claim released ownership: %v", err)
-	}
-	if err := claim(winner, true); !errors.Is(err, model.ErrConversationCommandConflict) {
-		t.Fatalf("conflicting UPDATE=%v", err)
-	}
-	old, err := f.db.ServerSocialGroup(f.ctx, f.servers[winner].ID, f.adapters[0].ID, peerType, peer)
-	if err != nil || old.CommandsEnabled {
-		t.Fatalf("failed reclaim changed disabled link: %+v %v", old, err)
-	}
-	unlink := f.link(loser, peerType, peer, false)
-	unlink.Linked = false
-	if err := f.db.SetServerSocialGroup(f.ctx, f.servers[loser].ID, unlink); err != nil {
-		t.Fatal(err)
-	}
-	if err := claim(winner, true); err != nil {
-		t.Fatalf("unlink did not release command ownership: %v", err)
+	two, err := f.db.ServerSocialGroup(f.ctx, f.servers[1].ID, f.adapters[0].ID, "group", peer)
+	if err != nil || !two.CommandsEnabled || !reflect.DeepEqual(two.AllowedCommands, []string{f.commands[1].ID}) {
+		t.Fatalf("server A update leaked into server B: %+v %v", two, err)
 	}
 }
 

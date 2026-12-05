@@ -102,8 +102,8 @@ func (s *Store) ServerGroupDirectory(ctx context.Context, serverID string) ([]mo
 }
 
 // SetServerSocialGroup creates or removes a server/conversation association.
-// Only one server may consume commands from a conversation; this prevents
-// duplicate replies and ambiguous command ownership when groups are shared.
+// A conversation may be linked to multiple servers; each server stores an
+// independent policy, selected by the authenticated server ID on each event.
 func (s *Store) SetServerSocialGroup(ctx context.Context, serverID string, g model.ServerSocialGroup) error {
 	if _, err := s.Get(ctx, "servers", serverID); err != nil {
 		return err
@@ -139,16 +139,7 @@ func (s *Store) SetServerSocialGroup(ctx context.Context, serverID string, g mod
 			return errors.New("允许的命令必须属于当前服务器")
 		}
 	}
-	// MySQL's default REPEATABLE READ takes gap locks on the primary key that the
-	// miss UPDATE probes. Two servers claiming a brand-new conversation would
-	// then hold compatible gaps and deadlock on their inserts. READ COMMITTED
-	// releases the search gap lock, so the unique command slot decides the race
-	// and the loser observes a duplicate-key conflict instead of error 1213.
-	var txOptions *sql.TxOptions
-	if s.dialect == "mysql" {
-		txOptions = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
-	}
-	tx, err := s.db.BeginTx(ctx, txOptions)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -166,17 +157,8 @@ func (s *Store) SetServerSocialGroup(ctx context.Context, serverID string, g mod
 	if err != nil {
 		return err
 	}
-	var slot any
-	if g.Enabled && g.CommandsEnabled {
-		slot = 1
-	}
 	now := time.Now().UTC()
-	// Use an explicit UPDATE/INSERT rather than MySQL's ON DUPLICATE KEY UPDATE:
-	// a collision on the command-owner index must never update another server.
-	result, err := tx.ExecContext(ctx, s.query(`UPDATE server_social_groups SET enabled=?,commands_enabled=?,allowed_commands=?,updated_at=?,command_slot=? WHERE server_id=? AND adapter_id=? AND peer_type=? AND peer_id=?`), g.Enabled, g.CommandsEnabled, string(allowed), now, slot, serverID, g.AdapterID, g.PeerType, g.PeerID)
-	if isUniqueConstraint(err) {
-		return model.ErrConversationCommandConflict
-	}
+	result, err := tx.ExecContext(ctx, s.query(`UPDATE server_social_groups SET enabled=?,commands_enabled=?,allowed_commands=?,updated_at=? WHERE server_id=? AND adapter_id=? AND peer_type=? AND peer_id=?`), g.Enabled, g.CommandsEnabled, string(allowed), now, serverID, g.AdapterID, g.PeerType, g.PeerID)
 	if err != nil {
 		return err
 	}
@@ -190,10 +172,7 @@ func (s *Store) SetServerSocialGroup(ctx context.Context, serverID string, g mod
 			return err
 		}
 		if exists == 0 {
-			_, err = tx.ExecContext(ctx, s.query(`INSERT INTO server_social_groups(server_id,adapter_id,peer_type,peer_id,enabled,commands_enabled,allowed_commands,updated_at,command_slot) VALUES(?,?,?,?,?,?,?,?,?)`), serverID, g.AdapterID, g.PeerType, g.PeerID, g.Enabled, g.CommandsEnabled, string(allowed), now, slot)
-			if isUniqueConstraint(err) {
-				return model.ErrConversationCommandConflict
-			}
+			_, err = tx.ExecContext(ctx, s.query(`INSERT INTO server_social_groups(server_id,adapter_id,peer_type,peer_id,enabled,commands_enabled,allowed_commands,updated_at) VALUES(?,?,?,?,?,?,?,?)`), serverID, g.AdapterID, g.PeerType, g.PeerID, g.Enabled, g.CommandsEnabled, string(allowed), now)
 			if err != nil {
 				return err
 			}
@@ -220,6 +199,25 @@ func (s *Store) ServerHasConversation(ctx context.Context, serverID, adapterID, 
 	var count int
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM server_social_groups WHERE server_id=? AND adapter_id=? AND peer_type=? AND peer_id=?`), serverID, adapterID, peerType, peerID).Scan(&count)
 	return count > 0, err
+}
+
+// ServerIDsForConversation returns every enabled server association for a social session.
+// A shared group is intentionally evaluated once in each server scope.
+func (s *Store) ServerIDsForConversation(ctx context.Context, adapterID, peerType, peerID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT sg.server_id FROM server_social_groups sg JOIN records r ON r.id=sg.server_id AND r.kind='servers' AND r.enabled=TRUE WHERE sg.adapter_id=? AND sg.peer_type=? AND sg.peer_id=? AND sg.enabled=TRUE AND sg.commands_enabled=TRUE ORDER BY sg.server_id`), adapterID, peerType, peerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	return items, rows.Err()
 }
 
 func (s *Store) ServerForConversation(ctx context.Context, adapterID, peerType, peerID string) (string, error) {

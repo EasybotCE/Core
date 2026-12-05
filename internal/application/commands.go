@@ -71,6 +71,7 @@ type ScopedCommandRepository interface {
 	ServerHasConversation(context.Context, string, string, string, string) (bool, error)
 	ServerSocialGroup(context.Context, string, string, string, string) (model.ServerSocialGroup, error)
 	ServerForConversation(context.Context, string, string, string) (string, error)
+	ServerIDsForConversation(context.Context, string, string, string) ([]string, error)
 	ServerConversationPolicy(context.Context, string, string, string) (bool, bool, error)
 }
 type CommandSender interface {
@@ -193,20 +194,15 @@ func (s *Commands) scopeEvent(ctx context.Context, expectedServerID string, e ty
 			return e, &ValidationError{Message: "会话未关联到当前服务器"}
 		}
 	}
+	if expectedServerID != "" {
+		e.ServerID = expectedServerID
+		return e, nil
+	}
 	serverID, err := repository.ServerForConversation(ctx, e.AdapterID, e.MessageType, e.PeerID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		// Ambiguous ownership and repository errors must fail closed in both
-		// live execution and diagnostics.
 		return e, err
 	}
-	if expectedServerID != "" {
-		if err == nil && serverID != expectedServerID {
-			return e, &ValidationError{Message: "会话由其他服务器消费命令"}
-		}
-		// Keep an associated but inactive server available to the evaluator so
-		// diagnostics can explain a disabled server or conversation policy.
-		e.ServerID = expectedServerID
-	} else if err == nil {
+	if err == nil {
 		e.ServerID = serverID
 	}
 	return e, nil
@@ -414,9 +410,27 @@ func (s *Commands) limits(id string, c TextCommand, e types.Event, consume bool)
 	return ""
 }
 func (s *Commands) Handle(ctx context.Context, e types.Event) error {
-	items, scopedEvent, err := s.candidates(ctx, e)
+	repository, ok := s.repository.(ScopedCommandRepository)
+	if !ok {
+		return &ValidationError{Message: "服务器命令存储不可用"}
+	}
+	serverIDs, err := repository.ServerIDsForConversation(ctx, e.AdapterID, e.MessageType, e.PeerID)
 	if err != nil {
-		s.logger.Error("命令列表读取失败")
+		s.logger.Error("命令会话服务器读取失败", "adapter", e.AdapterID, "peer", e.PeerID)
+		return err
+	}
+	for _, serverID := range serverIDs {
+		if err := s.handleForServer(ctx, serverID, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Commands) handleForServer(ctx context.Context, serverID string, e types.Event) error {
+	items, scopedEvent, err := s.candidatesForServer(ctx, serverID, e)
+	if err != nil {
+		s.logger.Error("命令列表读取失败", "server_id", serverID)
 		return err
 	}
 	e = scopedEvent
@@ -440,7 +454,7 @@ func (s *Commands) Handle(ctx context.Context, e types.Event) error {
 		if eventID == "" {
 			eventID = fmt.Sprint(started.UnixNano())
 		}
-		sum := sha256.Sum256([]byte(e.AdapterID + "\x00" + e.MessageType + "\x00" + e.PeerID + "\x00" + e.SenderID + "\x00" + eventID + "\x00" + item.ID))
+		sum := sha256.Sum256([]byte(e.ServerID + "\x00" + e.AdapterID + "\x00" + e.MessageType + "\x00" + e.PeerID + "\x00" + e.SenderID + "\x00" + eventID + "\x00" + item.ID))
 		audit := CommandAudit{ID: hex.EncodeToString(sum[:]), ServerID: e.ServerID, CommandID: item.ID, AdapterID: e.AdapterID, PeerType: e.MessageType, PeerID: e.PeerID, SenderID: e.SenderID, EventID: eventID, State: "reserved", Reason: d.Reason}
 		reserved, err := s.repository.ReserveCommand(ctx, audit)
 		if err != nil {
