@@ -94,7 +94,6 @@ async function logout() {
           <div class="theme-control" role="group" aria-label="外观主题">
             <button v-for="option in themeOptions" :key="option.value" type="button" class="theme-option" :class="{ active: colorMode.mode.value === option.value }" :aria-pressed="colorMode.mode.value === option.value" :aria-label="option.label" :title="option.label" @click="colorMode.setMode(option.value)"><component :is="option.icon" :size="15" aria-hidden="true" /><span>{{ option.label }}</span></button>
           </div>
-          <RouterLink to="/logs" class="top-status"><Activity :size="14" /><span>运行日志</span></RouterLink>
         </div>
       </header>
       <RouterView v-slot="{ Component, route: childRoute }"><Transition name="page" mode="out-in"><component :is="Component" :key="childRoute.params.serverId ? `server:${childRoute.params.serverId}` : childRoute.path" /></Transition></RouterView>

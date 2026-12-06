@@ -330,9 +330,8 @@ input[type="checkbox"][role="switch"]:disabled { cursor: not-allowed; opacity: .
 .topbar { position: sticky; top: 0; z-index: var(--layer-topbar); height: 58px; border-bottom: 1px solid var(--line-soft); display: flex; align-items: center; padding: 0 38px; gap: 10px; color: var(--text-subtle); font-size: 12px; background: color-mix(in srgb, var(--surface-page) 86%, transparent); backdrop-filter: blur(10px) }
 .crumb { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0 }
 .crumb span { color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.top-status { display: flex; gap: 8px; align-items: center; white-space: nowrap; min-height: 32px; padding-block: 4px; border-radius: var(--radius-control) }
-.top-status:hover { color: var(--text-primary) }
 .top-actions { display: flex; align-items: center; gap: var(--space-4); flex-shrink: 0 }
+
 .menu-button { display: none }
 .drawer-scrim { display: none }
 .theme-control { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--line-soft); border-radius: var(--radius-control); background: var(--surface-inset) }
@@ -715,7 +714,6 @@ input[type="checkbox"][role="switch"]:disabled { cursor: not-allowed; opacity: .
   .topbar { padding: 0 16px; gap: var(--space-2) }
   .menu-button { display: inline-grid; place-items: center; flex-shrink: 0; min-height: 36px; min-width: 34px; padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-primary); cursor: pointer }
   .menu-button:hover { background: var(--surface-hover) }
-  .top-status { display: none }
   .top-actions { gap: var(--space-2) }
   .theme-option { min-height: 32px; padding: 5px 7px }
   .crumb { font-size: var(--text-caption); gap: var(--space-1) }
