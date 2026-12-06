@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"time"
 
 	"easybot/internal/bridge"
 )
@@ -23,6 +24,8 @@ type BridgeRuntime interface {
 	Statuses() (map[string]bridge.Status, error)
 	Status(string) (bridge.Status, error)
 	SendToChat(string, string) error
+	// RunCommand 以空玩家名在服务器控制台执行指令，返回插件的回调负载。
+	RunCommand(ctx context.Context, serverID, playerName, command string) ([]byte, error)
 	DisconnectServer(string)
 }
 
@@ -72,6 +75,80 @@ func (s *Servers) Send(id, text string) error {
 type ServerToken struct {
 	ServerID string `json:"serverId"`
 	Token    string `json:"token"`
+}
+
+// ConsoleCommandResult 是一次服务器控制台指令的执行结果。
+// Output 是插件回调的可读文本；插件未返回可识别内容时保留原始负载。
+type ConsoleCommandResult struct {
+	ServerID string `json:"serverId"`
+	Command  string `json:"command"`
+	Output   string `json:"output"`
+}
+
+const (
+	maxConsoleCommandBytes = 1000
+	maxConsoleOutputBytes  = 8000
+	consoleCommandTimeout  = 10 * time.Second
+)
+
+// Console 以控制台身份在当前服务器执行一条指令，指令不经过宿主 shell。
+func (s *Servers) Console(ctx context.Context, id, command string) (ConsoleCommandResult, error) {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return ConsoleCommandResult{}, &ValidationError{Message: "指令不能为空"}
+	}
+	if len(command) > maxConsoleCommandBytes {
+		return ConsoleCommandResult{}, &ValidationError{Message: "指令不能超过 1000 字节"}
+	}
+	if strings.ContainsAny(command, "\r\n") {
+		return ConsoleCommandResult{}, &ValidationError{Message: "一次只能执行一条指令"}
+	}
+	record, err := s.repository.Get(ctx, "servers", id)
+	if err != nil {
+		return ConsoleCommandResult{}, err
+	}
+	if !record.Enabled {
+		return ConsoleCommandResult{}, &ValidationError{Message: "服务器已停用，无法执行控制台指令"}
+	}
+	if !s.Available() {
+		return ConsoleCommandResult{}, ErrBridgeRuntimeUnavailable
+	}
+	runCtx, cancel := context.WithTimeout(ctx, consoleCommandTimeout)
+	defer cancel()
+	output, err := s.runtime.RunCommand(runCtx, id, "", command)
+	if err != nil {
+		return ConsoleCommandResult{}, err
+	}
+	if s.logger != nil {
+		// 只记录指令与结果状态；输出正文可能包含玩家数据，默认不写入日志。
+		s.logger.Info("Minecraft console command executed", "server", record.Name, "server_id", record.ID, "command", command)
+	}
+	return ConsoleCommandResult{ServerID: record.ID, Command: command, Output: readableConsoleOutput(output)}, nil
+}
+
+// readableConsoleOutput 优先取插件回调里的文本字段，取不到时保留原始负载。
+func readableConsoleOutput(raw []byte) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return ""
+	}
+	var payload map[string]any
+	if json.Unmarshal([]byte(trimmed), &payload) == nil {
+		for _, key := range []string{"content", "output", "message", "result", "text"} {
+			if value, ok := payload[key].(string); ok && strings.TrimSpace(value) != "" {
+				return truncateConsoleOutput(value)
+			}
+		}
+	}
+	return truncateConsoleOutput(trimmed)
+}
+
+func truncateConsoleOutput(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) <= maxConsoleOutputBytes {
+		return value
+	}
+	return value[:maxConsoleOutputBytes] + "…"
 }
 
 // Token 读取服务器当前令牌。历史记录缺少令牌时就地补齐并持久化，

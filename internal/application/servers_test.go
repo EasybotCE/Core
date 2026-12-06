@@ -17,6 +17,9 @@ type bridgeRuntimeFake struct {
 	statusErr, sendErr error
 	disconnected       []string
 	sends              []string
+	runCommands        []string
+	runCommandOutput   []byte
+	runCommandErr      error
 }
 
 func (f *bridgeRuntimeFake) Statuses() (map[string]bridge.Status, error) {
@@ -28,6 +31,10 @@ func (f *bridgeRuntimeFake) SendToChat(id, text string) error {
 	return f.sendErr
 }
 func (f *bridgeRuntimeFake) DisconnectServer(id string) { f.disconnected = append(f.disconnected, id) }
+func (f *bridgeRuntimeFake) RunCommand(_ context.Context, serverID, playerName, command string) ([]byte, error) {
+	f.runCommands = append(f.runCommands, serverID+":"+playerName+":"+command)
+	return f.runCommandOutput, f.runCommandErr
+}
 
 func TestServersStatusesAndUnavailable(t *testing.T) {
 	service := NewServers(newRecordRepositoryFake(), nil, nil)
@@ -173,6 +180,92 @@ func TestServerTokenRotationFailureDoesNotDisconnect(t *testing.T) {
 				t.Fatalf("disconnected after failure: %v", runtime.disconnected)
 			}
 		})
+	}
+}
+
+func TestServersConsoleRunsCommandAndReadsOutput(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	repo.items["s1"] = Record{ID: "s1", Kind: "servers", Name: "生存服", Detail: `{}`, Enabled: true}
+	runtime := &bridgeRuntimeFake{runCommandOutput: []byte(`{"op":5,"exec_op":"RUN_COMMAND","content":"当前有 3 名玩家"}`)}
+	var output strings.Builder
+	service := NewServers(repo, runtime, slog.New(slog.NewTextHandler(&output, nil)))
+
+	result, err := service.Console(context.Background(), "s1", "  list  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ServerID != "s1" || result.Command != "list" || result.Output != "当前有 3 名玩家" {
+		t.Fatalf("console result = %#v", result)
+	}
+	// 空玩家名表示以控制台身份执行，指令原样转交插件。
+	if len(runtime.runCommands) != 1 || runtime.runCommands[0] != "s1::list" {
+		t.Fatalf("runtime calls = %v", runtime.runCommands)
+	}
+	if !strings.Contains(output.String(), "生存服") || !strings.Contains(output.String(), "list") {
+		t.Fatal("console command audit log missing")
+	}
+
+	// 插件返回原始负载或空负载时仍要给出可读结果。
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		want string
+	}{
+		{name: "empty", raw: []byte(`{}`), want: ""},
+		{name: "null", raw: []byte("null"), want: ""},
+		{name: "raw payload", raw: []byte(`{"status":"ok"}`), want: `{"status":"ok"}`},
+		{name: "message field", raw: []byte(`{"message":"已执行"}`), want: "已执行"},
+		{name: "result field", raw: []byte(`{"result":"完成"}`), want: "完成"},
+	} {
+		runtime.runCommandOutput = tc.raw
+		result, err := service.Console(context.Background(), "s1", "say hi")
+		if err != nil || result.Output != tc.want {
+			t.Fatalf("%s: result = %#v, %v; want %q", tc.name, result, err, tc.want)
+		}
+	}
+}
+
+func TestServersConsoleValidationAndFailures(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	repo.items["s1"] = Record{ID: "s1", Kind: "servers", Name: "生存服", Detail: `{}`, Enabled: true}
+	repo.items["disabled"] = Record{ID: "disabled", Kind: "servers", Name: "停用服", Detail: `{}`, Enabled: false}
+	runtime := &bridgeRuntimeFake{}
+	service := NewServers(repo, runtime, nil)
+	ctx := context.Background()
+
+	for _, tc := range []struct{ name, command string }{
+		{name: "empty", command: "   "},
+		{name: "too long", command: strings.Repeat("a", 1001)},
+		{name: "multiline", command: "list\nop someone"},
+	} {
+		if _, err := service.Console(ctx, "s1", tc.command); err == nil {
+			t.Fatalf("%s: expected validation error", tc.name)
+		}
+	}
+	if len(runtime.runCommands) != 0 {
+		t.Fatalf("invalid commands reached the runtime: %v", runtime.runCommands)
+	}
+	if _, err := service.Console(ctx, "disabled", "list"); err == nil {
+		t.Fatal("disabled server should reject console commands")
+	} else {
+		var validation *ValidationError
+		if !errors.As(err, &validation) {
+			t.Fatalf("disabled server error = %v", err)
+		}
+	}
+	if _, err := service.Console(ctx, "missing", "list"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing server = %v", err)
+	}
+
+	// 运行时不可用时明确报错，而不是假装执行成功。
+	unavailable := NewServers(repo, nil, nil)
+	if _, err := unavailable.Console(ctx, "s1", "list"); !errors.Is(err, ErrBridgeRuntimeUnavailable) {
+		t.Fatalf("unavailable runtime = %v", err)
+	}
+
+	runtime.runCommandErr = bridge.ErrServerOffline
+	if _, err := service.Console(ctx, "s1", "list"); !errors.Is(err, bridge.ErrServerOffline) {
+		t.Fatalf("offline server = %v", err)
 	}
 }
 

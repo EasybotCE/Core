@@ -508,6 +508,16 @@ input[type="checkbox"][role="switch"]:disabled { cursor: not-allowed; opacity: .
 .journal-output { height: 310px; overflow: auto; padding: 8px 0 }
 .journal-placeholder { padding: 18px; color: var(--text-subtle) }
 .journal-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; color: var(--text-subtle); font-size: var(--text-caption) }
+/* 服务器控制台：事件流下方是指令输入，指令与回显以本地行显示在流内。 */
+.console-command { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3); border-top: 1px solid var(--line-soft); background: var(--surface-card) }
+.console-prompt { flex: none; color: var(--accent-live); font: 700 14px var(--font-mono) }
+.console-command input { flex: 1; min-width: 0; padding: 10px 12px; color: var(--console-text); background: var(--surface-control); border: 1px solid var(--line-strong); border-radius: var(--radius-control); font: var(--text-caption) var(--font-mono) }
+.console-command input:disabled { cursor: not-allowed }
+.console-hint { margin: 0; padding: 0 var(--space-3) var(--space-3); color: var(--text-subtle); font-size: var(--text-caption) }
+.console-line .console-kind { color: var(--text-subtle) }
+.console-line.is-input p { color: var(--accent-live); font-weight: 600 }
+.console-line.is-output p { color: var(--console-text) }
+.console-line.is-error p { color: var(--danger-live) }
 
 /* ── 10. 服务器实例工作台 ─────────────────────────────────────────────── */
 

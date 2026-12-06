@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"easybot/internal/application"
 	"easybot/internal/bridge"
 	"errors"
@@ -72,6 +73,37 @@ func (s *server) serverToken(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result)
+}
+
+// serverConsole 以控制台身份在当前服务器执行一条指令。
+// 指令经 Bridge 交给插件执行，不调用宿主 shell；离线或未启用时明确返回错误。
+func (s *server) serverConsole(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Command string `json:"command"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	result, err := s.serverService.Console(r.Context(), r.PathValue("serverId"), body.Command)
+	if err != nil {
+		writeConsoleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func writeConsoleError(w http.ResponseWriter, err error) {
+	var validation *application.ValidationError
+	switch {
+	case errors.Is(err, application.ErrBridgeRuntimeUnavailable), errors.Is(err, bridge.ErrServerOffline):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"message": "插件未接入，无法执行控制台指令"})
+	case errors.As(err, &validation):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "validation_error", "message": validation.Message})
+	case errors.Is(err, context.DeadlineExceeded):
+		writeJSON(w, http.StatusGatewayTimeout, map[string]string{"message": "插件未在超时时间内返回结果"})
+	default:
+		writeStoreError(w, err)
+	}
 }
 
 func writeBridgeStatusError(w http.ResponseWriter, err error) {

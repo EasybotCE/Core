@@ -14,6 +14,7 @@ export type BridgeSnapshot = {
 }
 export type Session = { authenticated: boolean; authRequired: boolean }
 export type ServerToken = { serverId: string; token: string }
+export type ConsoleCommandResult = { serverId: string; command: string; output: string }
 export type Group = { adapterId: string; peerType: string; peerId: string; name: string; linked: boolean; enabled: boolean; commandsEnabled: boolean; allowedCommands?: string[]; serverIds?: string[] }
 export type AdapterType = { type: string; name?: string; description?: string }
 export const api = {
@@ -30,6 +31,7 @@ export const api = {
   servers: () => request<ServerView[]>('/api/v1/servers'),
   server: (id: string) => request<ServerView>(`/api/v1/servers/${encodeURIComponent(id)}`),
   serverToken: (id: string) => request<ServerToken>(`/api/v1/servers/${encodeURIComponent(id)}/token`),
+  serverConsole: (id: string, command: string) => request<ConsoleCommandResult>(`/api/v1/servers/${encodeURIComponent(id)}/console`, { method: 'POST', body: JSON.stringify({ command }) }),
   rotateServerToken: (id: string) => request<{ token: string }>(`/api/v1/servers/${encodeURIComponent(id)}/token`, { method: 'POST' }),
   saveServer: (id: string, payload: unknown) => request<import('../../models').Entry>(`/api/v1/servers/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
   groups: (id: string) => request<Group[]>(`/api/v1/servers/${encodeURIComponent(id)}/groups`),

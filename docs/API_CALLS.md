@@ -72,6 +72,16 @@ curl -b cookies.txt -X POST "$BASE/api/v1/servers/<server-record-id>/token"
 
 返回 `200 {"serverId":"...","token":"<新令牌>"}`。轮换成功后当前 Bridge 会话立即断开，插件必须改用新令牌重新连接。删除服务器记录使用 `DELETE /api/v1/records/servers/{id}`，同时关闭现有连接。
 
+服务器控制台可执行一条指令（以控制台身份，不经过宿主 shell）：
+
+```sh
+curl -b cookies.txt -H 'Content-Type: application/json' \
+  -d '{"command":"list"}' \
+  "$BASE/api/v1/servers/<server-record-id>/console"
+```
+
+返回 `200 {"serverId":"...","command":"list","output":"<插件回执文本>"}`。指令会通过 Bridge 的 `RUN_COMMAND`（`player_name` 为空）交给插件执行，等待插件回执；超时返回 `504`，插件离线返回 `503`，空指令/超过 1000 字节/含换行/服务器已停用返回 `400`。`output` 优先取回执中的 `content`/`output`/`message`/`result`/`text` 字段，取不到时保留原始回执并截断到 8000 字节。执行动作会写入运行日志（含服务器与指令，不记录回执正文）。
+
 服务器 detail 可选加入绑定设置，例如：
 
 ```json
@@ -379,6 +389,7 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `PUT /api/v1/social/groups/{id}/{peerType}/{peerId}` | 修改会话启用和命令范围 |
 | `GET /api/v1/bridge/status`、`GET /api/v1/bridge/{id}/status`、`POST /api/v1/bridge/{id}/send` | Bridge 状态及测试广播 |
 | `GET /api/v1/servers/{serverId}/bridge` | Bridge 聚合快照；契约、缓存与子块降级见 [API Bridge 快照](API_BRIDGE_SNAPSHOT.md) |
+| `POST /api/v1/servers/{serverId}/console` | 以控制台身份执行一条服务器指令，返回插件回执文本 |
 | `GET /api/v1/servers/{serverId}/token` | 读取当前服务器令牌，`no-store`，不轮换、不断开会话 |
 | `POST /api/v1/servers/{id}/token` | 轮换 Minecraft Bridge token |
 | `GET /api/v1/servers`、`GET/PUT /api/v1/servers/{serverId}` | 带 Bridge 状态的服务器列表、详情和基础设置 |
