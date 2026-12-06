@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { computed, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { useRoute, useRouter, RouterLink, RouterView } from 'vue-router'
 import { Activity, Blocks, ChevronRight, CircleDot, LayoutDashboard, LogOut, Monitor, Moon, RadioTower, Sun } from '@lucide/vue'
 import { useAuthStore } from '../app/auth'
@@ -19,7 +19,14 @@ const drawer = shallowRef(false)
 const serversExpanded = shallowRef(true)
 const selectedServer = computed(() => String(route.params.serverId ?? ''))
 const serverList = computed(() => servers.data.value ?? [])
+const sectionTitles: Record<string, string> = { overview: '概况', credentials: '接入与凭据', groups: '会话关联', commands: '命令与权限', bindings: '玩家绑定', capabilities: '能力与扩展', settings: '服务器设置' }
 const pageTitle = computed(() => route.meta.title ?? (route.path.includes('/servers/') ? '服务器工作区' : route.path.includes('adapters') ? '适配器 / 群组' : route.path.includes('logs') ? '运行日志' : route.path.includes('servers') ? '服务器列表' : '概览'))
+const documentTitle = computed(() => {
+  if (!selectedServer.value) return `${pageTitle.value} · EasybotCE`
+  const serverName = serverList.value.find(item => item.id === selectedServer.value)?.name ?? '服务器'
+  return `${sectionTitles[String(route.params.section ?? 'overview')] ?? '服务器工作区'} · ${serverName} · EasybotCE`
+})
+watch(documentTitle, title => { document.title = title }, { immediate: true })
 const themeOptions = [
   { value: 'system', label: '跟随系统', icon: Monitor },
   { value: 'light', label: '白天', icon: Sun },
@@ -30,6 +37,20 @@ watch(() => route.fullPath, () => {
   drawer.value = false
   if (selectedServer.value) serversExpanded.value = true
 })
+// 移动端抽屉打开时锁定页面滚动，关闭后恢复。
+watch(drawer, open => {
+  document.body.style.overflow = open ? 'hidden' : ''
+})
+// 抽屉只在窄屏生效；放大到桌面宽度时必须复位，否则页面滚动会一直被锁住。
+const narrow = window.matchMedia('(max-width: 640px)')
+function onViewportChange(event: MediaQueryListEvent) {
+  if (!event.matches) drawer.value = false
+}
+narrow.addEventListener('change', onViewportChange)
+onBeforeUnmount(() => {
+  narrow.removeEventListener('change', onViewportChange)
+  document.body.style.overflow = ''
+})
 async function logout() {
   await logoutAction.run('退出登录', async () => {
     await auth.logout()
@@ -39,6 +60,7 @@ async function logout() {
 </script>
 
 <template>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
   <div class="console-frame" @keydown.esc="drawer = false">
     <aside id="main-rail" class="rail" :class="{ 'rail-open': drawer }">
       <RouterLink to="/overview" class="brand"><span class="brand-mark"><Blocks :size="19" /></span><span><b>EasybotCE</b><small>运营控制台</small></span></RouterLink>
@@ -63,7 +85,7 @@ async function logout() {
       </nav>
       <div class="rail-foot"><span>管理控制台</span><button type="button" :title="logoutAction.pending.value ? '正在退出…' : '退出登录'" aria-label="退出登录" :disabled="logoutAction.pending.value" :aria-busy="logoutAction.pending.value" @click="logout"><LogOut :size="16" /></button></div>
     </aside>
-    <main class="workspace">
+    <main id="main-content" class="workspace" tabindex="-1">
       <header class="topbar">
         <button type="button" class="menu-button" :aria-label="drawer ? '关闭导航' : '打开导航'" :aria-expanded="drawer" aria-controls="main-rail" @click="drawer = !drawer">☰</button>
         <div class="crumb">EasybotCE <ChevronRight :size="14" /> <span>{{ pageTitle }}</span></div>

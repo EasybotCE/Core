@@ -24,6 +24,7 @@
 - [ADR 0001：服务器详情工作台](adr/0001-server-detail-workspace.md)
 - [ADR 0002：Bridge 快照边界](adr/0002-bridge-snapshot-boundary.md)
 - [ADR 0003：主题语义 token](adr/0003-theme-tokens.md)
+- [ADR 0004：样式表分层收敛与 preflight](adr/0004-stylesheet-layers.md)
 
 ## 整理规则
 
