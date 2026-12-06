@@ -32,6 +32,7 @@ func (s *server) registerRecordRoutes(mux *http.ServeMux) {
 		mux.HandleFunc(pattern, s.withServerScope(handler))
 	}
 	serverRoute("GET /api/v1/servers/{serverId}", s.getServer)
+	serverRoute("GET /api/v1/servers/{serverId}/bridge", s.serverBridgeSnapshot)
 	serverRoute("PUT /api/v1/servers/{serverId}", s.updateServer)
 	serverRoute("GET /api/v1/servers/{serverId}/groups", s.serverGroups)
 	serverRoute("PUT /api/v1/servers/{serverId}/private-accounts/{adapterId}/{accountId}", s.setServerPrivateAccount)
@@ -92,6 +93,11 @@ func (s *server) registerBridgeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/bridge/status", s.bridgeStatuses)
 	mux.HandleFunc("GET /api/v1/bridge/{id}/status", s.bridgeStatus)
 	mux.HandleFunc("POST /api/v1/bridge/{id}/send", s.bridgeSend)
+	serverRoute := func(pattern string, handler http.HandlerFunc) {
+		mux.HandleFunc(pattern, s.withServerScope(handler))
+	}
+	serverRoute("GET /api/v1/servers/{serverId}/token", s.serverToken)
+	serverRoute("POST /api/v1/servers/{serverId}/console", s.serverConsole)
 	mux.HandleFunc("POST /api/v1/servers/{id}/token", s.rotateServerToken)
 }
 

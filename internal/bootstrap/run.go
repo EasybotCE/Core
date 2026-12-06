@@ -139,7 +139,7 @@ func Run() (code int) {
 	} else if count := adapters.RuntimeCount(); count > 0 {
 		logger.Info(fmt.Sprintf("已初始化 %d 个适配器实例", count))
 	}
-	apiHandler := api.NewForListenerWithRuntimes(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, writer)
+	apiHandler := api.NewForListenerWithBridge(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, application.NewBridgeListener(bridgeListener.Addr().String(), settings.BridgeCertificate != ""), writer)
 	server := &http.Server{
 		Addr:              address,
 		Handler:           webui.New(apiHandler),

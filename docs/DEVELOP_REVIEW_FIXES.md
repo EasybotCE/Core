@@ -1,6 +1,6 @@
-# develop 问题修复与 #10 / #11 对照
+# develop 问题修复与 #10 / #11 对照（历史基线记录）
 
-基线：develop 的 c5d8797；修复分支：codex/develop-review-fixes。对照本地合并提交 #11 ce5bb98 与 #10 c5d8797 的实际树差异，不改写历史。
+基线：develop 的 c5d8797；修复分支：codex/develop-review-fixes。本文记录对应历史版本的合并对照，不代表当前 WebUI 文件或组件布局；当前 UI 实现边界见 [WEBUI.md](WEBUI.md)。对照本地合并提交 #11 ce5bb98 与 #10 c5d8797 的实际树差异，不改写历史。
 
 | 范围 | #10 的重叠或增量 | 最终处理 |
 | --- | --- | --- |

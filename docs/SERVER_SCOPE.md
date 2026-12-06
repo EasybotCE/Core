@@ -1,6 +1,8 @@
 # 服务器优先管理：数据契约与当前实现
 
-后端已采用服务器作用域管理命令、身份、绑定与群组关联。前端提供服务器列表（含 Bridge 状态与关联群组数量）及服务器详情工作区，涵盖概况（含近期命令活动）、群组与频道（可限定当前服务器命令范围）、命令与权限、玩家绑定及服务器设置。服务器详情可跳转到自动按服务器筛选的运行日志；全局日志也支持服务器和适配器筛选。概览、适配器/群组和全局日志仍保留独立入口。Bridge 在线状态来自当前进程连接状态；若 Bridge 运行时不可用，状态为 `unavailable`。自动化测试不代表真实 Minecraft 插件或 QQ 平台端到端验证。
+> 状态：当前数据契约。服务器详情的目标页面结构、Bridge 接入语义和主题设计见 [WebUI 设计规格](WEBUI.md) 与 [ADR 0001](adr/0001-server-detail-workspace.md)。本文只描述已实现的服务器作用域规则和现有 HTTP 路由；页面重构和 Bridge 聚合快照尚待实施时，不在此处写成当前能力。
+
+后端已采用服务器作用域管理命令、身份、绑定与群组关联。现有前端提供服务器列表（含 Bridge 状态与关联群组数量）及服务器详情工作区；目标设计会把详情改为实例工作台。服务器详情可以跳转到自动按服务器筛选的运行日志；全局日志也支持服务器和适配器筛选。概览、适配器/群组和全局日志继续保留独立入口。Bridge 在线状态来自当前进程连接状态；若 Bridge 运行时不可用，状态为 `unavailable`。自动化测试不代表真实 Minecraft 插件或 QQ 平台端到端验证。
 
 ## 数据归属与运行规则
 
@@ -17,7 +19,15 @@
 
 数据库当前版本为 16：13 增加服务器归属和会话/绑定策略表；14 将玩家平台唯一性改为每服务器唯一；15 曾增加会话唯一命令消费方索引；16 移除此限制，允许共享会话各自在服务器范围内配置。不把旧全局数据自动分配给服务器，也不提供旧全局 API 的运行回退；开发时应使用新结构测试数据。
 
-## HTTP 接口
+## 服务器记录与 Bridge 接入
+
+- 服务器记录保存游戏服务器名称、`address`、启用状态、绑定验证和拒绝提示等管理信息。
+- `address` 是服务器身份和备注字段，不参与 Bridge 连接状态判断，也不是 EasybotCE 的拨号目标。
+- EasybotCE 是 Bridge 服务端，Minecraft 插件主动连接 Core。Bridge 监听地址、端口、TLS 和路径是 Core 全局配置，不写入服务器记录。
+- 服务器记录中的 Bridge token 用于插件认证；每台服务器各自生成独立令牌，列表与详情响应不回显，页面通过“查看当前令牌”显式读取，也可轮换。
+- Bridge 在线、离线、未运行时分别表达为实际连接状态；不能仅凭 `enabled` 推断在线。
+
+## 现有 HTTP 接口
 
 所有接口使用管理会话 Cookie。下列 `{serverId}` 都必须是已有服务器；不存在时返回 404。请求体的服务器 ID 不覆盖路由归属。
 
@@ -26,6 +36,8 @@
 | `GET /api/v1/servers` | 服务器记录列表，每条附带 `bridge` 实时状态；没有 Bridge 运行时则状态为 `unavailable` |
 | `GET /api/v1/servers/{serverId}` | 服务器详情及 Bridge 状态 |
 | `PUT /api/v1/servers/{serverId}` | 更新当前服务器的名称、detail 和 enabled；省略 token 保留已有值 |
+| `GET /api/v1/servers/{serverId}/token` | 读取当前服务器令牌；历史记录缺令牌时就地补齐，不轮换、不断开会话 |
+| `POST /api/v1/servers/{serverId}/token` | 轮换 Bridge token 并断开当前会话 |
 | `GET /api/v1/servers/{serverId}/groups` | 平台已发现会话及当前服务器的独立关联设置，也返回已关联私聊 |
 | `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}` | 保存关联、会话开关及允许命令；`linked:false` 解除关联 |
 | `PUT /api/v1/servers/{serverId}/private-accounts/{adapterId}/{accountId}` | 用 `{"enabled":true}` 关联并启用私聊命令；false 停用 |
@@ -35,7 +47,7 @@
 | `GET/PUT/DELETE /api/v1/servers/{serverId}/records/{kind}/{id}` | 当前服务器的命令或身份记录读写 |
 | `POST /api/v1/servers/{serverId}/commands/{id}/simulate` | 对已保存命令进行只读模拟，直接接收规范化事件 |
 | `POST /api/v1/servers/{serverId}/commands/validate` | 校验 `{ "detail": "文本命令 JSON 字符串" }`，不保存 |
-| `POST /api/v1/servers/{serverId}/commands/simulate` | 已保存命令或草稿模拟，参数见命令模拟文档 |
+| `POST /api/v1/servers/{serverId}/commands/simulate` | 已保存命令或草稿模拟 |
 | `POST /api/v1/servers/{serverId}/commands/diagnose` | 诊断当前服务器的命令及匹配冲突 |
 | `GET /api/v1/servers/{serverId}/commands/audit` | 当前服务器最近 200 条命令审计 |
 | `GET /api/v1/servers/{serverId}/bindings` | 当前服务器的绑定列表 |
@@ -44,6 +56,12 @@
 | `DELETE /api/v1/servers/{serverId}/bindings/{id}` | 仅解除当前服务器的绑定 |
 | `GET /api/v1/servers/{serverId}/bindings/audit` | 当前服务器的绑定审计 |
 | `GET/PUT /api/v1/servers/{serverId}/bindings/settings` | 读取或保存 `{ "maxPlayersPerAccount": 2 }`；1–32 有效，小于 1 时恢复默认 2，大于 32 时使用 32 |
+
+目标新增路由：
+
+| 方法与路径 | 状态 | 说明 |
+| --- | --- | --- |
+| `GET /api/v1/servers/{serverId}/bridge` | 待实现 | Bridge 聚合快照；契约见 [API Bridge 快照](API_BRIDGE_SNAPSHOT.md) |
 
 关联示例：
 

@@ -16,21 +16,22 @@ import (
 )
 
 type server struct {
-	socialService  *application.SocialGroups
-	adapterService *application.Adapters
-	recordService  *application.Records
-	serverService  *application.Servers
-	commandService *application.Commands
-	auth           *application.Auth
-	logService     *application.Logs
-	store          *store.Store
-	bindings       *application.Bindings
-	logger         *slog.Logger
-	logs           *runtime.Logs
-	adapterManager *onebot11.Manager
-	bridgeManager  *bridge.Manager
-	loginMu        sync.Mutex
-	loginAttempts  map[string]loginAttempt
+	socialService   *application.SocialGroups
+	adapterService  *application.Adapters
+	recordService   *application.Records
+	serverService   *application.Servers
+	snapshotService *application.BridgeSnapshots
+	commandService  *application.Commands
+	auth            *application.Auth
+	logService      *application.Logs
+	store           *store.Store
+	bindings        *application.Bindings
+	logger          *slog.Logger
+	logs            *runtime.Logs
+	adapterManager  *onebot11.Manager
+	bridgeManager   *bridge.Manager
+	loginMu         sync.Mutex
+	loginAttempts   map[string]loginAttempt
 }
 
 // Retained only for existing package-local test fixtures; throttling state is owned by application.Auth.
@@ -54,6 +55,10 @@ func NewForListener(db *store.Store, logger *slog.Logger, logs *runtime.Logs, ad
 }
 
 func NewForListenerWithRuntimes(db *store.Store, logger *slog.Logger, logs *runtime.Logs, adapters *onebot11.Manager, bridges *bridge.Manager, address string, password string, userID string, writers ...*runtime.AsyncLogWriter) http.Handler {
+	return NewForListenerWithBridge(db, logger, logs, adapters, bridges, address, password, userID, application.NewBridgeListener("", false), writers...)
+}
+
+func NewForListenerWithBridge(db *store.Store, logger *slog.Logger, logs *runtime.Logs, adapters *onebot11.Manager, bridges *bridge.Manager, address, password, userID string, listener application.BridgeListener, writers ...*runtime.AsyncLogWriter) http.Handler {
 	s := &server{store: db, bindings: application.NewBindings(db), logger: logger, logs: logs, adapterManager: adapters, bridgeManager: bridges}
 	var adapterRuntime application.AdapterRuntime
 	if adapters != nil {
@@ -68,6 +73,11 @@ func NewForListenerWithRuntimes(db *store.Store, logger *slog.Logger, logs *runt
 	s.recordService = application.NewRecords(db, bridgeRuntime)
 	socialCommands := application.NewCommands(db, nil, logger)
 	s.serverService = application.NewServers(db, bridgeRuntime, logs.New("bridge"))
+	var snapshotRuntime application.SnapshotRuntime
+	if bridges != nil {
+		snapshotRuntime = bridges
+	}
+	s.snapshotService = application.NewBridgeSnapshots(db, snapshotRuntime, listener)
 	s.auth = application.NewAuth(db, password, userID)
 	var writer application.LogWriteController
 	if len(writers) > 0 && writers[0] != nil {

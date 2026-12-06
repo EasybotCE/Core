@@ -53,10 +53,15 @@ func (s *Records) List(ctx context.Context, kind string) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	if kind == "adapters" {
-		for i := range items {
-			items[i] = publicAdapterRecord(items[i])
+	if kind != "adapters" && kind != "servers" {
+		return items, nil
+	}
+	for i := range items {
+		item, err := publicRecord(items[i])
+		if err != nil {
+			return nil, err
 		}
+		items[i] = item
 	}
 	return items, nil
 }
@@ -99,7 +104,7 @@ func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	return publicRecord(item), nil
+	return publicRecord(item)
 }
 
 func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
@@ -134,12 +139,18 @@ func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
 		if token == "" {
 			token = serverToken(existing.Detail)
 		}
-		detail, err := setServerToken(item.Detail, token)
+		var detail string
+		if token == "" {
+			// 历史记录缺少令牌时就地补齐，保持“每台服务器一个独立令牌”的不变量。
+			detail, err = ensureServerToken(item.Detail)
+		} else {
+			detail, err = setServerToken(item.Detail, token)
+		}
 		if err != nil {
 			return Record{}, &ValidationError{Message: "server config must be valid JSON"}
 		}
 		item.Detail = detail
-		revoke = !item.Enabled || token != serverToken(existing.Detail)
+		revoke = !item.Enabled || serverToken(item.Detail) != serverToken(existing.Detail)
 	}
 	item, err := s.repository.Save(ctx, item)
 	if err != nil {
@@ -148,7 +159,7 @@ func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
 	if revoke && s.bridges != nil {
 		s.bridges.DisconnectServer(item.ID)
 	}
-	return publicRecord(item), nil
+	return publicRecord(item)
 }
 
 func (s *Records) Delete(ctx context.Context, kind, id string) error {
@@ -167,9 +178,18 @@ func (s *Records) Delete(ctx context.Context, kind, id string) error {
 func unavailableRecordKind() error {
 	return &ValidationError{Message: "群组列表由平台适配器 API 提供，不支持手动配置"}
 }
-func publicRecord(item Record) Record {
-	if item.Kind == "adapters" {
-		return publicAdapterRecord(item)
+// publicRecord 是 HTTP 层可见的记录形状：适配器隐去凭据，服务器隐去令牌。
+// 令牌只通过 Servers.Token 返回，避免列表与详情响应长期回显可伪造接入的密钥。
+func publicRecord(item Record) (Record, error) {
+	switch item.Kind {
+	case "adapters":
+		return publicAdapterRecord(item), nil
+	case "servers":
+		detail, err := RedactServerToken(item.Detail)
+		if err != nil {
+			return item, &ValidationError{Message: "server config must be valid JSON"}
+		}
+		item.Detail = detail
 	}
-	return item
+	return item, nil
 }

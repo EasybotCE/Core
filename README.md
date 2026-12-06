@@ -4,8 +4,8 @@ EasybotCE 的主程序，使用 Go 提供管理 API、Vue 3 提供网页管理�
 
 ## 文档导航
 
-- 开发：[开发说明](docs/开发说明.md) · [API 调用手册](docs/API_CALLS.md) · [网页管理台说明](web/README.md) · [项目结构检查](docs/项目结构检查.md)
-- 规划：[原始重建规划](docs/PLAN.md) · [后续开发计划](docs/REMAINING_PLAN.md)
+- 开发：[开发说明](docs/开发说明.md) · [API 调用手册](docs/API_CALLS.md) · [网页管理台说明](web/README.md) · [WebUI 重构与状态](docs/WEBUI.md) · [项目结构检查](docs/项目结构检查.md)
+- 当前边界：[服务器作用域](docs/SERVER_SCOPE.md) · [社交平台状态](docs/SOCIAL_STAGE.md) · [WebUI 实施状态](docs/WEBUI.md)
 - 协作：[贡献规范](CONTRIBUTING.md) · [署名说明](AUTHORS.md) · [许可证](LICENSE)
 
 ## 当前进度
@@ -22,7 +22,7 @@ EasybotCE 的主程序，使用 Go 提供管理 API、Vue 3 提供网页管理�
 | Minecraft 桥接、基础消息转发及部分绑定 | 现有代码保留，本期不推进或验收游戏对接；不声明真实插件兼容 |
 | JavaScript 插件执行、AI 对话、图片模板渲染 | 尚未实现；已有配置入口不代表运行能力可用 |
 
-后续范围和验收标准见 [开发计划](docs/REMAINING_PLAN.md)。
+产品与代码的当前状态请以[开发说明](docs/开发说明.md)及各专题状态文档为准。历史规划文档仅作为需求背景，不代表当前承诺或已实现状态。
 
 ## 快速开始
 
@@ -67,10 +67,10 @@ node build.mjs
 | --- | --- |
 | `cmd/EasybotCE` | 守护进程及管理 Web 服务入口 |
 | `internal/` | 配置、存储、适配器、运行日志和版本化管理 API |
-| `web/` | Vue 3、TypeScript、Tailwind CSS v4 管理台 |
+| `web/` | Vue 3、TypeScript、Vite 管理台（原生 CSS） |
 | `.github/workflows/` | CI 工作流 |
-| `docs/PLAN.md` | 原始重建规划 |
-| `docs/REMAINING_PLAN.md` | 后续功能范围与验收标准 |
+| `docs/WEBUI.md` | 控制台结构、技术栈与前端实现边界 |
+| `docs/SERVER_SCOPE.md` | 服务器作用域数据与 API 契约 |
 
 ## 许可证与署名
 

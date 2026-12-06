@@ -70,6 +70,25 @@ func newHandler(api http.Handler, files http.FileSystem, available func() bool) 
 			return
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.Contains(r.Header.Get("Accept"), "text/html") && !assetExists(files, r.URL.Path) {
+			copy := r.Clone(r.Context())
+			urlCopy := *r.URL
+			urlCopy.Path = "/"
+			copy.URL = &urlCopy
+			http.FileServer(files).ServeHTTP(w, copy)
+			return
+		}
 		http.FileServer(files).ServeHTTP(w, r)
 	})
+}
+
+func assetExists(files http.FileSystem, requestPath string) bool {
+	name := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+requestPath)), "/")
+	f, err := files.Open(name)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	return err == nil && !info.IsDir()
 }

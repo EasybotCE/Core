@@ -58,6 +58,7 @@ type Status struct {
 	ConnectedAt       *time.Time `json:"connectedAt,omitempty"`
 	LastSeenAt        *time.Time `json:"lastSeenAt,omitempty"`
 	OnlinePlayers     int        `json:"onlinePlayers"`
+	PlayersKnown      bool       `json:"playersKnown"`
 	LastError         string     `json:"lastError,omitempty"`
 }
 
@@ -435,6 +436,7 @@ func (m *Manager) setPlayers(serverID string, players int) {
 	defer m.mu.Unlock()
 	status := m.statuses[serverID]
 	status.OnlinePlayers = players
+	status.PlayersKnown = true
 	m.statuses[serverID] = status
 }
 
@@ -633,13 +635,32 @@ func (s *session) closePending() {
 
 func (s *session) call(ctx context.Context, packet RunCommandPacket) ([]byte, error) {
 	packet.CallbackID = uuid.NewString()
+	return s.callPacket(ctx, packet.CallbackID, packet)
+}
+
+// Query only permits observational RPCs. Server identity comes from the authenticated session.
+func (m *Manager) Query(ctx context.Context, serverID, operation string) ([]byte, error) {
+	switch operation {
+	case "GET_SERVER_INFO", "GET_EXTENSIONS", "PLAYER_LIST":
+	default:
+		return nil, fmt.Errorf("unsupported observational operation: %s", operation)
+	}
+	s := m.session(serverID)
+	if s == nil || !m.sessionAuthorized(s) {
+		return nil, ErrServerOffline
+	}
+	id := uuid.NewString()
+	return s.callPacket(ctx, id, map[string]any{"op": OpPacket, "exec_op": operation, "callback_id": id})
+}
+
+func (s *session) callPacket(ctx context.Context, callbackID string, packet any) ([]byte, error) {
 	waiter := make(chan []byte, 1)
 	s.pendingMu.Lock()
-	s.pending[packet.CallbackID] = waiter
+	s.pending[callbackID] = waiter
 	s.pendingMu.Unlock()
 	defer func() {
 		s.pendingMu.Lock()
-		delete(s.pending, packet.CallbackID)
+		delete(s.pending, callbackID)
 		s.pendingMu.Unlock()
 	}()
 	if err := s.writeJSON(packet); err != nil {

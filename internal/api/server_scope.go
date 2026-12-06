@@ -28,6 +28,12 @@ type serverView struct {
 }
 
 func (s *server) viewServer(ctx context.Context, item model.Record) (serverView, error) {
+	// 详情与列表不回显令牌；需要令牌时使用 GET /api/v1/servers/{serverId}/token。
+	detail, err := application.RedactServerToken(item.Detail)
+	if err != nil {
+		return serverView{}, &application.ValidationError{Message: "server config must be valid JSON"}
+	}
+	item.Detail = detail
 	view := serverView{Record: item, Bridge: bridge.Status{ServerID: item.ID, ServerName: item.Name, State: "unavailable"}}
 	storage, err := s.scoped()
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -104,6 +105,8 @@ func TestLogsMemoryFiltersAndDefaults(t *testing.T) {
 		func(f *model.LogFilter) { f.Component = "adapter" },
 		func(f *model.LogFilter) { f.RequestID = "other" },
 		func(f *model.LogFilter) { f.Query = "absent" },
+		func(f *model.LogFilter) { f.ServerID = "s1" },
+		func(f *model.LogFilter) { f.AdapterID = "a1" },
 		func(f *model.LogFilter) { after := target.Time.Add(time.Nanosecond); f.From = &after },
 		func(f *model.LogFilter) { f.To = &target.Time },
 	} {
@@ -113,6 +116,36 @@ func TestLogsMemoryFiltersAndDefaults(t *testing.T) {
 		if err != nil || len(page.Items) != 0 || page.Total != 0 {
 			t.Fatalf("nonmatching filter: %+v %v", page, err)
 		}
+	}
+}
+
+// 内存缓冲的条目必须和持久层一样按服务器/适配器过滤，
+// 否则单台服务器的控制台会混入 EasyBot 主程序的事件。
+func TestLogsMemoryFiltersByServerAndAdapter(t *testing.T) {
+	memory := runtime.NewLogs(10, nil)
+	memory.New("webui").Info("管理地址: http://127.0.0.1:5001")
+	memory.New("bridge").Info("minecraft bridge connected", "server", "生存服", "server_id", "s1")
+	memory.New("bridge").Info("minecraft bridge disconnected", "server", "创造服", "server_id", "s2")
+	memory.New("commands").Info("命令处理", "server_id", "s1", "adapter", "a1")
+	repo := &logRepositoryStub{}
+	service := NewLogs(repo, memory, nil)
+
+	page, err := service.List(context.Background(), model.LogFilter{ServerID: "s1", Limit: 100})
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("server filter = %+v %v", page, err)
+	}
+	for _, item := range page.Items {
+		if !strings.Contains(item.Message, `"server_id"="s1"`) {
+			t.Fatalf("server filter leaked: %q", item.Message)
+		}
+	}
+	adapters, err := service.List(context.Background(), model.LogFilter{AdapterID: "a1", Limit: 100})
+	if err != nil || len(adapters.Items) != 1 {
+		t.Fatalf("adapter filter = %+v %v", adapters, err)
+	}
+	all, err := service.List(context.Background(), model.LogFilter{Limit: 100})
+	if err != nil || len(all.Items) != 4 {
+		t.Fatalf("unfiltered = %d %v", len(all.Items), err)
 	}
 }
 
