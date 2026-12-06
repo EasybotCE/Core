@@ -102,12 +102,12 @@ func TestDisabledOrUnknownGroupCannotReceiveMinecraft(t *testing.T) {
 			ctx := context.Background()
 			adapter := adapterOf(t, m)
 			if mode == "disabled" {
-				g, err := db.SocialGroup(ctx, adapter, "group", "999")
+				g, err := db.ServerSocialGroup(ctx, id, adapter, "group", "999")
 				if err != nil {
 					t.Fatal(err)
 				}
 				g.Enabled = false
-				if _, err := db.SaveSocialGroup(ctx, g); err != nil {
+				if err := db.SetServerSocialGroup(ctx, id, g); err != nil {
 					t.Fatal(err)
 				}
 			} else {

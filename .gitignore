@@ -12,6 +12,7 @@ token.txt
 /bin/
 /obj/
 /release/
+.cache
 
 # Frontend outputs and local tooling state
 /web/node_modules/

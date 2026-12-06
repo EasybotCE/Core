@@ -22,7 +22,7 @@ func (s *server) recentLogs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "offset must be a non-negative integer"})
 		return
 	}
-	filter := store.LogFilter{Level: r.URL.Query().Get("level"), Component: r.URL.Query().Get("component"), RequestID: r.URL.Query().Get("requestId"), Query: r.URL.Query().Get("q"), Limit: limit, Offset: offset}
+	filter := store.LogFilter{ServerID: r.URL.Query().Get("serverId"), AdapterID: r.URL.Query().Get("adapterId"), Level: r.URL.Query().Get("level"), Component: r.URL.Query().Get("component"), RequestID: r.URL.Query().Get("requestId"), Query: r.URL.Query().Get("q"), Limit: limit, Offset: offset}
 	if raw := r.URL.Query().Get("from"); raw != "" {
 		value, parseErr := time.Parse(time.RFC3339, raw)
 		if parseErr != nil {

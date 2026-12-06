@@ -313,7 +313,7 @@ func (m *Manager) handleFrame(s *session, raw []byte) {
 				result.KickMessage = "绑定校验暂时不可用，请稍后重试。"
 			}
 		} else if config.RequireBinding {
-			bound, err := m.db.IsPlayerBound(context.Background(), packet.Player.PlayerUUID)
+			bound, err := m.db.IsPlayerBoundForServer(context.Background(), s.serverID, packet.Player.PlayerUUID)
 			if err != nil || !bound {
 				result.Kick = true
 				result.KickMessage = config.KickMessage

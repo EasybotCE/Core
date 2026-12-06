@@ -64,6 +64,10 @@ type BindingJoinResult struct {
 	Challenge   *BindingChallenge
 }
 type BindingGroupMessage struct {
+	ServerID     string `json:"serverId,omitempty"`
+	AdapterID    string `json:"adapterId,omitempty"`
+	PeerType     string `json:"peerType,omitempty"`
+	PeerID       string `json:"peerId,omitempty"`
 	PlatformType string
 	AccountID    string
 	DisplayName  string

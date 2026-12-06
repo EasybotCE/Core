@@ -22,8 +22,8 @@ var Kinds = model.Kinds
 
 func (s *Store) Get(ctx context.Context, kind, id string) (Record, error) {
 	var item Record
-	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,kind,name,detail,enabled,created_at,updated_at FROM records WHERE kind=? AND id=?`), kind, id).
-		Scan(&item.ID, &item.Kind, &item.Name, &item.Detail, &item.Enabled, &item.CreatedAt, &item.UpdatedAt)
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,kind,name,detail,enabled,created_at,updated_at,server_id FROM records WHERE kind=? AND id=?`), kind, id).
+		Scan(&item.ID, &item.Kind, &item.Name, &item.Detail, &item.Enabled, &item.CreatedAt, &item.UpdatedAt, &item.ServerID)
 	if err != nil {
 		return Record{}, err
 	}
@@ -31,7 +31,7 @@ func (s *Store) Get(ctx context.Context, kind, id string) (Record, error) {
 }
 
 func (s *Store) List(ctx context.Context, kind string) ([]Record, error) {
-	rows, err := s.db.QueryContext(ctx, s.query(`SELECT id,kind,name,detail,enabled,created_at,updated_at FROM records WHERE kind=? ORDER BY updated_at DESC`), kind)
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT id,kind,name,detail,enabled,created_at,updated_at,server_id FROM records WHERE kind=? ORDER BY updated_at DESC`), kind)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ func (s *Store) List(ctx context.Context, kind string) ([]Record, error) {
 	items := make([]Record, 0)
 	for rows.Next() {
 		var item Record
-		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Detail, &item.Enabled, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.Detail, &item.Enabled, &item.CreatedAt, &item.UpdatedAt, &item.ServerID); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -58,11 +58,11 @@ func (s *Store) Save(ctx context.Context, item Record) (Record, error) {
 	if item.ID == "" {
 		item.ID = uuid.NewString()
 		item.CreatedAt, item.UpdatedAt = now, now
-		_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO records(id,kind,name,detail,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`), item.ID, item.Kind, item.Name, item.Detail, item.Enabled, item.CreatedAt, item.UpdatedAt)
+		_, err := s.db.ExecContext(ctx, s.query(`INSERT INTO records(id,kind,name,detail,enabled,created_at,updated_at,server_id) VALUES(?,?,?,?,?,?,?,?)`), item.ID, item.Kind, item.Name, item.Detail, item.Enabled, item.CreatedAt, item.UpdatedAt, item.ServerID)
 		return item, err
 	}
 	item.UpdatedAt = now
-	result, err := s.db.ExecContext(ctx, s.query(`UPDATE records SET name=?,detail=?,enabled=?,updated_at=? WHERE id=? AND kind=?`), item.Name, item.Detail, item.Enabled, item.UpdatedAt, item.ID, item.Kind)
+	result, err := s.db.ExecContext(ctx, s.query(`UPDATE records SET name=?,detail=?,enabled=?,updated_at=?,server_id=? WHERE id=? AND kind=?`), item.Name, item.Detail, item.Enabled, item.UpdatedAt, item.ServerID, item.ID, item.Kind)
 	if err != nil {
 		return item, err
 	}
@@ -87,7 +87,7 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 			return &model.RecordDependencyError{ID: g.AdapterID + "/" + g.PeerType + "/" + g.PeerID, Kind: "social-groups", Name: g.Name}
 		}
 	}
-	if kind == "adapters" {
+	if kind == "adapters" || kind == "servers" {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
@@ -104,14 +104,26 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 		if count == 0 {
 			return sql.ErrNoRows
 		}
-		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM social_groups WHERE adapter_id=?`), id); err != nil {
-			return err
+		statements := []string{
+			`DELETE FROM server_social_groups WHERE adapter_id=?`,
+			`DELETE FROM social_groups WHERE adapter_id=?`,
+			`DELETE FROM social_inbox WHERE adapter_id=?`,
+			`DELETE FROM social_group_activations WHERE adapter_id=?`,
 		}
-		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM social_inbox WHERE adapter_id=?`), id); err != nil {
-			return err
+		if kind == "servers" {
+			// Audit records retain their server ID after its configuration is gone.
+			statements = []string{
+				`DELETE FROM server_social_groups WHERE server_id=?`,
+				`DELETE FROM server_binding_settings WHERE server_id=?`,
+				`DELETE FROM records WHERE server_id=? AND kind IN ('commands','command-identities')`,
+				`DELETE FROM player_bindings WHERE server_id=?`,
+				`DELETE FROM binding_challenges WHERE server_id=?`,
+			}
 		}
-		if _, err = tx.ExecContext(ctx, s.query(`DELETE FROM social_group_activations WHERE adapter_id=?`), id); err != nil {
-			return err
+		for _, statement := range statements {
+			if _, err = tx.ExecContext(ctx, s.query(statement), id); err != nil {
+				return err
+			}
 		}
 		return tx.Commit()
 	}

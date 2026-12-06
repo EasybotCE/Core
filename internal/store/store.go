@@ -93,7 +93,7 @@ func Open(dsn string) (*Store, error) {
 
 // SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
 // 测试统一引用该常量，避免每次迁移都要手工改断言。
-const SchemaVersion = 12
+const SchemaVersion = 16
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -236,7 +236,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 		statements := []string{
 			`CREATE TABLE IF NOT EXISTS binding_challenges (code VARCHAR(32) PRIMARY KEY, player_uuid VARCHAR(128) NOT NULL, server_id VARCHAR(36) NOT NULL DEFAULT '', group_id VARCHAR(128) NOT NULL DEFAULT '', expires_at TIMESTAMP NOT NULL, max_attempts INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, consumed_at TIMESTAMP NULL, created_at TIMESTAMP NOT NULL)`,
-			`CREATE TABLE IF NOT EXISTS player_bindings (id VARCHAR(36) PRIMARY KEY, player_uuid VARCHAR(128) NOT NULL, server_id VARCHAR(36) NOT NULL DEFAULT '', platform_type VARCHAR(48) NOT NULL, account_id VARCHAR(128) NOT NULL, display_name VARCHAR(255) NOT NULL DEFAULT '', bound_at TIMESTAMP NOT NULL, UNIQUE(platform_type, account_id), UNIQUE(player_uuid, platform_type))`,
+			`CREATE TABLE IF NOT EXISTS player_bindings (id VARCHAR(36) PRIMARY KEY, player_uuid VARCHAR(128) NOT NULL, server_id VARCHAR(36) NOT NULL DEFAULT '', platform_type VARCHAR(48) NOT NULL, account_id VARCHAR(128) NOT NULL, display_name VARCHAR(255) NOT NULL DEFAULT '', bound_at TIMESTAMP NOT NULL, UNIQUE(platform_type, account_id, server_id), UNIQUE(player_uuid, platform_type, server_id))`,
 			`CREATE TABLE IF NOT EXISTS binding_audit (id VARCHAR(36) PRIMARY KEY, action VARCHAR(32) NOT NULL, player_uuid VARCHAR(128) NOT NULL, platform_type VARCHAR(48) NOT NULL DEFAULT '', account_id VARCHAR(128) NOT NULL DEFAULT '', occurred_at TIMESTAMP NOT NULL, detail VARCHAR(512) NOT NULL DEFAULT '')`,
 			`CREATE INDEX idx_binding_player ON player_bindings(player_uuid)`,
 			`CREATE INDEX idx_binding_challenge_expiry ON binding_challenges(expires_at)`,
@@ -402,9 +402,55 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	if version < 13 {
+		// Commands and identities belong to a server. Empty scope is retained only
+		// for development fixtures created before the server-scoped console.
+		for _, target := range []struct{ table, column, statement string }{
+			{"records", "server_id", `ALTER TABLE records ADD COLUMN server_id VARCHAR(36) NOT NULL DEFAULT ''`},
+			{"command_executions", "server_id", `ALTER TABLE command_executions ADD COLUMN server_id VARCHAR(36) NOT NULL DEFAULT ''`},
+			{"binding_audit", "server_id", `ALTER TABLE binding_audit ADD COLUMN server_id VARCHAR(36) NOT NULL DEFAULT ''`},
+		} {
+			hasColumn, err := s.tableColumn(ctx, target.table, target.column)
+			if err != nil {
+				return err
+			}
+			if !hasColumn {
+				if _, err := s.db.ExecContext(ctx, target.statement); err != nil {
+					return err
+				}
+			}
+		}
+		for _, statement := range []string{
+			`CREATE TABLE IF NOT EXISTS server_social_groups (
+				server_id VARCHAR(36) NOT NULL, adapter_id VARCHAR(36) NOT NULL,
+				peer_type VARCHAR(16) NOT NULL, peer_id VARCHAR(128) NOT NULL,
+				enabled BOOLEAN NOT NULL DEFAULT FALSE, commands_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+				allowed_commands TEXT, updated_at TIMESTAMP NOT NULL,
+				PRIMARY KEY(server_id,adapter_id,peer_type,peer_id))`,
+			`CREATE TABLE IF NOT EXISTS server_binding_settings (
+				server_id VARCHAR(36) PRIMARY KEY, max_players_per_account INTEGER NOT NULL,
+				updated_at TIMESTAMP NOT NULL)`,
+		} {
+			if _, err := s.db.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		if _, err := s.db.ExecContext(ctx, s.query(`INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)`), 13, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	if version < 14 {
+		if err := s.migrateBindingScope(ctx); err != nil {
+			return err
+		}
+	}
+	if version < 16 {
+		if err := s.migrateServerConversationScope(ctx); err != nil {
+			return err
+		}
+	}
 	return nil
 }
-
 func (s *Store) Dialect() string { return s.dialect }
 func (s *Store) Close() error    { return s.db.Close() }
 

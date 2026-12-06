@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { Activity, RefreshCw, Save, Trash2 } from '@lucide/vue'
 
 type Binding = { id: string; playerUuid: string; serverId?: string; platformType: string; accountId: string; displayName?: string; boundAt: string }
 type Audit = { action: string; playerUuid: string; platformType: string; accountId: string; occurredAt: string }
 type Settings = { maxPlayersPerAccount: number; minPlayersPerAccount: number; maxPlayersLimit: number }
-const props = defineProps<{ api: <T>(path: string, init?: RequestInit) => Promise<T> }>()
+const props = defineProps<{ serverId?: string; api: <T>(path: string, init?: RequestInit) => Promise<T> }>()
+const scoped = (path: string) => props.serverId ? path.replace('/api/v1/bindings', `/api/v1/servers/${encodeURIComponent(props.serverId)}/bindings`) : path
+function request<T>(path: string, init?: RequestInit) { return props.api<T>(scoped(path), init) }
 const bindings = ref<Binding[]>([])
 const audit = ref<Audit[]>([])
 const busy = ref(false)
@@ -20,9 +22,9 @@ async function load() {
   error.value = ''
   try {
     const [items, history, policy] = await Promise.all([
-      props.api<Binding[]>('/api/v1/bindings'),
-      props.api<Audit[]>('/api/v1/bindings/audit?limit=50'),
-      props.api<Settings>('/api/v1/bindings/settings'),
+      request<Binding[]>('/api/v1/bindings'),
+      request<Audit[]>('/api/v1/bindings/audit?limit=50'),
+      request<Settings>('/api/v1/bindings/settings'),
     ])
     bindings.value = items
     audit.value = history
@@ -41,7 +43,7 @@ async function saveLimit() {
   error.value = ''
   notice.value = ''
   try {
-    const saved = await props.api<Settings>('/api/v1/bindings/settings', {
+    const saved = await request<Settings>('/api/v1/bindings/settings', {
       method: 'PUT',
       body: JSON.stringify({ maxPlayersPerAccount: Number(draftLimit.value) }),
     })
@@ -59,7 +61,7 @@ async function remove(binding: Binding) {
   if (!window.confirm(`解除玩家 ${binding.playerUuid} 与平台账号 ${binding.accountId} 的绑定？`)) return
   error.value = ''
   try {
-    await props.api(`/api/v1/bindings/${encodeURIComponent(binding.id)}`, { method: 'DELETE' })
+    await request(`/api/v1/bindings/${encodeURIComponent(binding.id)}`, { method: 'DELETE' })
     notice.value = '绑定关系已解除'
     await load()
   } catch (cause) {
@@ -68,6 +70,7 @@ async function remove(binding: Binding) {
 }
 
 onMounted(load)
+watch(() => props.serverId, load)
 </script>
 
 <template>

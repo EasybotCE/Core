@@ -23,18 +23,38 @@ func ValidateSimulationEvent(e types.Event) error {
 	return nil
 }
 func (s *Records) ValidateCommand(ctx context.Context, detail string) error {
-	item := Record{Kind: "commands", Detail: detail}
+	return s.ValidateServerCommand(ctx, "", detail)
+}
+
+func (s *Records) ValidateServerCommand(ctx context.Context, serverID, detail string) error {
+	item := Record{Kind: "commands", ServerID: serverID, Detail: detail}
+	if err := s.validateServerReference(ctx, item); err != nil {
+		return err
+	}
 	if err := ValidateCommandRecord(item); err != nil {
 		return err
 	}
 	return s.validateCommandIdentity(ctx, item)
 }
 func (s *Commands) SimulateDraft(ctx context.Context, item Record, e types.Event) (CommandDecision, error) {
+	return s.SimulateDraftForServer(ctx, "", item, e)
+}
+
+func (s *Commands) SimulateDraftForServer(ctx context.Context, serverID string, item Record, e types.Event) (CommandDecision, error) {
 	if err := ValidateSimulationEvent(e); err != nil {
 		return CommandDecision{}, err
 	}
-	if err := NewRecords(s.repository).ValidateCommand(ctx, item.Detail); err != nil {
+	item.Kind = "commands"
+	item.ServerID = serverID
+	if err := NewRecords(s.repository).ValidateServerCommand(ctx, serverID, item.Detail); err != nil {
 		return CommandDecision{}, err
+	}
+	e, err := s.scopeEvent(ctx, serverID, e)
+	if err != nil {
+		return CommandDecision{}, err
+	}
+	if item.ServerID != e.ServerID {
+		return CommandDecision{}, &ValidationError{Message: "命令草稿不属于当前服务器"}
 	}
 	d, _ := s.inspect(ctx, item, e)
 	return d, nil
@@ -47,6 +67,7 @@ type CommandEvaluation struct {
 	Error  string           `json:"error,omitempty"`
 }
 type CommandDiagnostics struct {
+	ServerID     string              `json:"serverId,omitempty"`
 	Simulated    bool                `json:"simulated"`
 	Executed     bool                `json:"executed"`
 	Items        []CommandEvaluation `json:"items"`
@@ -62,14 +83,24 @@ type CommandDiagnostics struct {
 // Use Handle's evaluator and stable ID order, including denied first matches.
 // No send, audit reservation or cooldown consumption occurs.
 func (s *Commands) Diagnose(ctx context.Context, e types.Event) (CommandDiagnostics, error) {
+	return s.DiagnoseForServer(ctx, "", e)
+}
+
+func (s *Commands) DiagnoseForServer(ctx context.Context, serverID string, e types.Event) (CommandDiagnostics, error) {
 	report := CommandDiagnostics{Simulated: true, Items: []CommandEvaluation{}}
 	if err := ValidateSimulationEvent(e); err != nil {
 		return report, err
 	}
-	items, err := s.repository.List(ctx, "commands")
+	items, scopedEvent, err := s.candidatesForServer(ctx, serverID, e)
 	if err != nil {
 		return report, err
 	}
+	e = scopedEvent
+	return s.diagnoseItems(ctx, items, e)
+}
+
+func (s *Commands) diagnoseItems(ctx context.Context, items []Record, e types.Event) (CommandDiagnostics, error) {
+	report := CommandDiagnostics{ServerID: e.ServerID, Simulated: true, Items: []CommandEvaluation{}}
 	if len(items) > 500 {
 		return report, &ValidationError{Message: "诊断最多支持 500 条命令，请先精简配置"}
 	}

@@ -5,7 +5,7 @@ import (
 	"easybot/internal/model"
 )
 
-// Record 沿用现有记录的数据形状；本轮只隔离用例，不改变持久化模型和 HTTP 契约。
+// Record 共享持久化与 HTTP 数据形状；命令和身份的 ServerID 是独立归属字段。
 type Record = model.Record
 
 type RecordRepository interface {
@@ -61,7 +61,24 @@ func (s *Records) List(ctx context.Context, kind string) ([]Record, error) {
 	return items, nil
 }
 
+func (s *Records) validateServerReference(ctx context.Context, item Record) error {
+	if item.Kind != "commands" && item.Kind != "command-identities" {
+		return nil
+	}
+	if item.ServerID == "" {
+		return &ValidationError{Message: "命令和身份必须归属服务器"}
+	}
+	if _, err := s.repository.Get(ctx, "servers", item.ServerID); err != nil {
+		return &ValidationError{Message: "所属服务器不存在"}
+	}
+	return nil
+}
+
 func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
+	item.ID = ""
+	if err := s.validateServerReference(ctx, item); err != nil {
+		return Record{}, err
+	}
 	if err := ValidateCommandRecord(item); err != nil {
 		return Record{}, err
 	}
@@ -86,6 +103,18 @@ func (s *Records) Create(ctx context.Context, item Record) (Record, error) {
 }
 
 func (s *Records) Update(ctx context.Context, item Record) (Record, error) {
+	if err := s.validateServerReference(ctx, item); err != nil {
+		return Record{}, err
+	}
+	if item.Kind == "commands" || item.Kind == "command-identities" {
+		existing, err := s.repository.Get(ctx, item.Kind, item.ID)
+		if err != nil {
+			return Record{}, err
+		}
+		if existing.ServerID != item.ServerID {
+			return Record{}, &ValidationError{Message: "不能修改命令或身份的服务器归属"}
+		}
+	}
 	if err := ValidateCommandRecord(item); err != nil {
 		return Record{}, err
 	}

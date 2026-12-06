@@ -1,29 +1,11 @@
 package api
 
-import (
-	"easybot/internal/adapter/types"
-	"easybot/internal/application"
-	"net/http"
-)
+import "net/http"
 
 func (s *server) simulateCommand(w http.ResponseWriter, r *http.Request) {
-	var e types.Event
-	if !decode(w, r, &e) {
-		return
-	}
-	service := application.NewCommands(s.store, nil, s.logger)
-	result, err := service.Simulate(r.Context(), r.PathValue("id"), e)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, 200, result)
+	writeJSON(w, http.StatusGone, map[string]string{"message": "命令模拟必须从服务器详情进入"})
 }
+
 func (s *server) commandAudit(w http.ResponseWriter, r *http.Request) {
-	items, err := s.store.CommandAudits(r.Context())
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, 200, items)
+	writeJSON(w, http.StatusGone, map[string]string{"message": "命令审计必须从服务器详情进入"})
 }

@@ -20,20 +20,35 @@ func (s *Store) SocialGroups(ctx context.Context, adapterID string) ([]model.Soc
 		var g model.SocialGroup
 		var allowed sql.NullString
 		if err := rows.Scan(&g.AdapterID, &g.PeerType, &g.PeerID, &g.Name, &g.Enabled, &g.CommandsEnabled, &g.UpdatedAt, &allowed, &g.ActivationBlocked); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		if allowed.Valid {
 			if err := json.Unmarshal([]byte(allowed.String), &g.AllowedCommands); err != nil {
+				rows.Close()
 				return nil, err
 			}
 		}
 		items = append(items, g)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].ServerIDs, err = s.serverIDsForConversation(ctx, items[i].AdapterID, items[i].PeerType, items[i].PeerID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return items, nil
 }
 
 func (s *Store) commandReferences(ctx context.Context, id string) ([]model.SocialGroup, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT adapter_id,peer_type,peer_id,name,allowed_commands FROM social_groups WHERE allowed_commands IS NOT NULL`)
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT sg.adapter_id,sg.peer_type,sg.peer_id,COALESCE(NULLIF(g.name,''),sg.peer_id),sg.allowed_commands FROM server_social_groups sg JOIN records command ON command.id=? AND command.kind='commands' AND command.server_id=sg.server_id LEFT JOIN social_groups g ON g.adapter_id=sg.adapter_id AND g.peer_type=sg.peer_type AND g.peer_id=sg.peer_id WHERE sg.allowed_commands IS NOT NULL ORDER BY sg.adapter_id,sg.peer_type,sg.peer_id`), id)
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +80,10 @@ func (s *Store) SocialGroup(ctx context.Context, adapterID, peerType, peerID str
 	if err == nil && allowed.Valid {
 		err = json.Unmarshal([]byte(allowed.String), &g.AllowedCommands)
 	}
+	if err != nil {
+		return g, err
+	}
+	g.ServerIDs, err = s.serverIDsForConversation(ctx, adapterID, peerType, peerID)
 	return g, err
 }
 

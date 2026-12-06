@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"easybot/internal/adapter/onebot11"
+	"easybot/internal/model"
 	"easybot/internal/runtime"
 	"easybot/internal/store"
 )
@@ -101,7 +102,11 @@ func TestBindingAPIChallengeConfirmAuditAndUnbind(t *testing.T) {
 	defer db.Close()
 	createTestSession(t, db)
 	handler := New(db, slog.New(slog.NewTextHandler(io.Discard, nil)), runtime.NewLogs(10, nil))
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/bindings/challenges", strings.NewReader(`{"playerUuid":"player-api","groupId":"group-1"}`))
+	server, err := db.Save(context.Background(), model.Record{Kind: "servers", Name: "API server", Detail: `{}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/servers/"+server.ID+"/bindings/challenges", strings.NewReader(`{"playerUuid":"player-api","groupId":"group-1"}`))
 	request.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -113,7 +118,7 @@ func TestBindingAPIChallengeConfirmAuditAndUnbind(t *testing.T) {
 	}
 	confirm := func(group string) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(map[string]string{"code": challenge.Code, "platformType": "onebot11", "accountId": "account-1", "displayName": "Test", "groupId": group})
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/bindings/confirm", strings.NewReader(string(body)))
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/servers/"+server.ID+"/bindings/confirm", strings.NewReader(string(body)))
 		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
@@ -122,7 +127,7 @@ func TestBindingAPIChallengeConfirmAuditAndUnbind(t *testing.T) {
 	if got := confirm("different-group"); got.Code != http.StatusCreated {
 		t.Fatalf("confirmation status %d: %s", got.Code, got.Body.String())
 	}
-	list := httptest.NewRequest(http.MethodGet, "/api/v1/bindings", nil)
+	list := httptest.NewRequest(http.MethodGet, "/api/v1/servers/"+server.ID+"/bindings", nil)
 	list.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 	listed := httptest.NewRecorder()
 	handler.ServeHTTP(listed, list)
@@ -130,14 +135,14 @@ func TestBindingAPIChallengeConfirmAuditAndUnbind(t *testing.T) {
 	if listed.Code != http.StatusOK || json.Unmarshal(listed.Body.Bytes(), &items) != nil || len(items) != 1 {
 		t.Fatalf("binding list %d: %s", listed.Code, listed.Body.String())
 	}
-	remove := httptest.NewRequest(http.MethodDelete, "/api/v1/bindings/"+items[0].ID, nil)
+	remove := httptest.NewRequest(http.MethodDelete, "/api/v1/servers/"+server.ID+"/bindings/"+items[0].ID, nil)
 	remove.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
 	removed := httptest.NewRecorder()
 	handler.ServeHTTP(removed, remove)
 	if removed.Code != http.StatusNoContent {
 		t.Fatalf("unbind status %d: %s", removed.Code, removed.Body.String())
 	}
-	if audit, err := db.BindingAudit(context.Background(), 10); err != nil || len(audit) != 2 {
+	if audit, err := db.BindingAuditForServer(context.Background(), server.ID, 10); err != nil || len(audit) != 2 {
 		t.Fatalf("audit entries %#v, %v", audit, err)
 	}
 }

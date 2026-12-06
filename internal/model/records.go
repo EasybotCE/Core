@@ -15,6 +15,7 @@ func (e *RecordDependencyError) Error() string {
 }
 
 type Record struct {
+	ServerID  string    `json:"serverId,omitempty"`
 	ID        string    `json:"id"`
 	Kind      string    `json:"kind"`
 	Name      string    `json:"name"`

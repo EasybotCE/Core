@@ -14,7 +14,10 @@ type BindingRepository interface {
 	CreateBindingChallenge(context.Context, string, string, string, time.Duration, int) (model.BindingChallenge, error)
 	StartBinding(context.Context, string, string, string, time.Duration, int) (model.BindingChallenge, error)
 	ConfirmBinding(context.Context, string, string, string, string, string) (model.Binding, error)
+	ConfirmBindingFromConversation(context.Context, string, string, string, string, string, string, string, string) (model.Binding, error)
 	IsPlayerBound(context.Context, string) (bool, error)
+	IsPlayerBoundForServer(context.Context, string, string) (bool, error)
+	SocialAccountForPlayer(context.Context, string, string) (model.Binding, error)
 	ListBindings(context.Context) ([]model.Binding, error)
 	DeleteBinding(context.Context, string) error
 	BindingAudit(context.Context, int) ([]map[string]any, error)
@@ -53,6 +56,9 @@ func (s *Bindings) PlayerJoin(ctx context.Context, event model.BindingPlayerJoin
 	if !event.RequireBinding {
 		return model.BindingJoinResult{}, nil
 	}
+	if strings.TrimSpace(event.ServerID) == "" {
+		return model.BindingJoinResult{}, model.ErrChallengeInvalid
+	}
 	identity := strings.TrimSpace(event.PlayerUUID)
 	if strings.TrimSpace(event.PlayerName) != "" {
 		identity = "name:" + strings.ToLower(strings.TrimSpace(event.PlayerName))
@@ -60,14 +66,14 @@ func (s *Bindings) PlayerJoin(ctx context.Context, event model.BindingPlayerJoin
 	if identity == "" {
 		return model.BindingJoinResult{}, errors.New("player join omitted both UUID and name")
 	}
-	bound, err := s.repository.IsPlayerBound(ctx, identity)
+	bound, err := s.repository.IsPlayerBoundForServer(ctx, event.ServerID, identity)
 	if err != nil {
 		return model.BindingJoinResult{}, err
 	}
 	if bound {
 		return model.BindingJoinResult{}, nil
 	}
-	challenge, err := s.StartBind(ctx, "", event.PlayerName, event.ServerID)
+	challenge, err := s.StartBind(ctx, event.PlayerUUID, event.PlayerName, event.ServerID)
 	if err != nil {
 		return model.BindingJoinResult{}, err
 	}
@@ -93,7 +99,13 @@ func (s *Bindings) HandleGroupMessage(ctx context.Context, event model.BindingGr
 	if strings.TrimSpace(event.PlatformType) == "" || strings.TrimSpace(event.AccountID) == "" {
 		return model.BindingMessageResult{Handled: true, Message: "\u7ed1\u5b9a\u5931\u8d25\uff1a\u65e0\u6cd5\u8bc6\u522b\u5e73\u53f0\u8d26\u53f7\u3002"}, nil
 	}
-	binding, err := s.repository.ConfirmBinding(ctx, match[1], event.PlatformType, event.AccountID, event.DisplayName, event.GroupID)
+	var binding model.Binding
+	var err error
+	if event.AdapterID != "" || event.PeerType != "" || event.PeerID != "" || event.ServerID != "" {
+		binding, err = s.ConfirmFromConversation(ctx, match[1], event.PlatformType, event.AccountID, event.DisplayName, event.AdapterID, event.PeerType, event.PeerID)
+	} else {
+		binding, err = s.repository.ConfirmBinding(ctx, match[1], event.PlatformType, event.AccountID, event.DisplayName, event.GroupID)
+	}
 	if err != nil {
 		if errors.Is(err, model.ErrCrossPlatformConfirmationRequired) {
 			return model.BindingMessageResult{Handled: true, Message: "\u8be5\u73a9\u5bb6\u5df2\u7ed1\u5b9a\u5176\u4ed6\u5e73\u53f0\uff0c\u8bf7\u4f7f\u7528\u539f\u7ed1\u5b9a\u5e73\u53f0\u5b8c\u6210\u8de8\u5e73\u53f0\u786e\u8ba4\u3002"}, nil
@@ -108,18 +120,36 @@ func (s *Bindings) HandleGroupMessage(ctx context.Context, event model.BindingGr
 func (s *Bindings) Confirm(ctx context.Context, code, platformType, accountID, displayName, groupID string) (model.Binding, error) {
 	return s.repository.ConfirmBinding(ctx, code, platformType, accountID, displayName, groupID)
 }
+
+// ConfirmFromConversation confirms against the challenge's server and its own
+// enabled conversation link, independently of that conversation's command owner.
+func (s *Bindings) ConfirmFromConversation(ctx context.Context, code, platformType, accountID, displayName, adapterID, peerType, peerID string) (model.Binding, error) {
+	if strings.TrimSpace(adapterID) == "" || strings.TrimSpace(peerID) == "" || (peerType != "group" && peerType != "channel" && peerType != "private") {
+		return model.Binding{}, model.ErrChallengeInvalid
+	}
+	return s.repository.ConfirmBindingFromConversation(ctx, "", code, platformType, accountID, displayName, adapterID, peerType, peerID)
+}
+
+func (s *Bindings) ConfirmForServer(ctx context.Context, serverID, code, platformType, accountID, displayName, groupID string) (model.Binding, error) {
+	if serverID == "" {
+		return model.Binding{}, model.ErrChallengeInvalid
+	}
+	if repository, ok := s.repository.(interface {
+		ConfirmBindingForServer(context.Context, string, string, string, string, string, string) (model.Binding, error)
+	}); ok {
+		return repository.ConfirmBindingForServer(ctx, serverID, code, platformType, accountID, displayName, groupID)
+	}
+	return model.Binding{}, errors.New("server scoped binding storage unavailable")
+}
 func (s *Bindings) GetSocialAccount(ctx context.Context, playerName string) (model.Binding, error) {
-	identity := "name:" + strings.ToLower(strings.TrimSpace(playerName))
-	items, err := s.repository.ListBindings(ctx)
-	if err != nil {
-		return model.Binding{}, err
-	}
-	for _, item := range items {
-		if strings.EqualFold(item.PlayerUUID, identity) || strings.EqualFold(item.PlayerName, strings.TrimSpace(playerName)) {
-			return item, nil
-		}
-	}
 	return model.Binding{}, model.ErrBindingNotFound
+}
+
+func (s *Bindings) GetSocialAccountForServer(ctx context.Context, serverID, playerName string) (model.Binding, error) {
+	if serverID == "" {
+		return model.Binding{}, model.ErrBindingNotFound
+	}
+	return s.repository.SocialAccountForPlayer(ctx, serverID, "name:"+strings.ToLower(strings.TrimSpace(playerName)))
 }
 
 func (s *Bindings) List(ctx context.Context) ([]model.Binding, error) {
@@ -130,6 +160,73 @@ func (s *Bindings) Delete(ctx context.Context, id string) error {
 }
 func (s *Bindings) Audit(ctx context.Context, limit int) ([]map[string]any, error) {
 	return s.repository.BindingAudit(ctx, limit)
+}
+
+// ServerBindingRepository is the production store extension for server-owned
+// binding policies and records. Legacy global methods remain for development
+// fixtures and are not used by the server-scoped HTTP API.
+type ServerBindingRepository interface {
+	DeleteBindingForServer(context.Context, string, string) error
+	ServerBindingSettings(context.Context, string) (int, error)
+	SetServerBindingSettings(context.Context, string, int) (int, error)
+	ListBindingsForServer(context.Context, string) ([]model.Binding, error)
+	BindingAuditForServer(context.Context, string, int) ([]map[string]any, error)
+}
+
+func (s *Bindings) serverRepository() (ServerBindingRepository, error) {
+	repository, ok := s.repository.(ServerBindingRepository)
+	if !ok {
+		return nil, errors.New("server binding repository unavailable")
+	}
+	return repository, nil
+}
+
+func (s *Bindings) ServerSettings(ctx context.Context, serverID string) (BindingSettings, error) {
+	repository, err := s.serverRepository()
+	if err != nil {
+		return BindingSettings{}, err
+	}
+	value, err := repository.ServerBindingSettings(ctx, serverID)
+	if err != nil {
+		return BindingSettings{}, err
+	}
+	return BindingSettings{MaxPlayersPerAccount: value, MinPlayersPerAccount: model.MinPlayersPerAccount, MaxPlayersLimit: model.MaxPlayersPerAccount}, nil
+}
+
+func (s *Bindings) UpdateServerSettings(ctx context.Context, serverID string, maxPlayers int) (BindingSettings, error) {
+	repository, err := s.serverRepository()
+	if err != nil {
+		return BindingSettings{}, err
+	}
+	value, err := repository.SetServerBindingSettings(ctx, serverID, maxPlayers)
+	if err != nil {
+		return BindingSettings{}, err
+	}
+	return BindingSettings{MaxPlayersPerAccount: value, MinPlayersPerAccount: model.MinPlayersPerAccount, MaxPlayersLimit: model.MaxPlayersPerAccount}, nil
+}
+
+func (s *Bindings) DeleteForServer(ctx context.Context, serverID, id string) error {
+	repository, err := s.serverRepository()
+	if err != nil {
+		return err
+	}
+	return repository.DeleteBindingForServer(ctx, serverID, id)
+}
+
+func (s *Bindings) ListForServer(ctx context.Context, serverID string) ([]model.Binding, error) {
+	repository, err := s.serverRepository()
+	if err != nil {
+		return nil, err
+	}
+	return repository.ListBindingsForServer(ctx, serverID)
+}
+
+func (s *Bindings) AuditForServer(ctx context.Context, serverID string, limit int) ([]map[string]any, error) {
+	repository, err := s.serverRepository()
+	if err != nil {
+		return nil, err
+	}
+	return repository.BindingAuditForServer(ctx, serverID, limit)
 }
 
 // BindingSettings 是管理台可调整的绑定策略。

@@ -52,7 +52,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - name: Test
+      # Windows runners are more sensitive to simultaneous package-level SQLite
+      # test workloads. Serialize packages there to avoid unrelated 10s context
+      # timeouts under CI load; keep the faster default parallelism on Linux.
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        run: go test -p 1 -vet=off ./...
+      - name: Test (Unix)
+        if: runner.os != 'Windows'
         run: go test -vet=off ./...
       - name: Vet
         run: go vet ./...

@@ -3,10 +3,12 @@ package application
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"easybot/internal/adapter/types"
 	"easybot/internal/model"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -44,6 +46,7 @@ type CommandIdentity struct {
 	Members []CommandMember `json:"members"`
 }
 type CommandDecision struct {
+	ServerID  string   `json:"serverId,omitempty"`
 	CommandID string   `json:"commandId,omitempty"`
 	Matched   bool     `json:"matched"`
 	Allowed   bool     `json:"allowed"`
@@ -58,6 +61,18 @@ type CommandRepository interface {
 	ReserveCommand(context.Context, CommandAudit) (bool, error)
 	FinishCommand(context.Context, CommandAudit) error
 	CommandAudits(context.Context) ([]CommandAudit, error)
+}
+
+// ScopedCommandRepository supplies server-owned candidates and conversation
+// policies. Execution and diagnostics both require this scope-aware repository.
+type ScopedCommandRepository interface {
+	CommandRepository
+	ListScoped(context.Context, string, string) ([]Record, error)
+	ServerHasConversation(context.Context, string, string, string, string) (bool, error)
+	ServerSocialGroup(context.Context, string, string, string, string) (model.ServerSocialGroup, error)
+	ServerForConversation(context.Context, string, string, string) (string, error)
+	ServerIDsForConversation(context.Context, string, string, string) ([]string, error)
+	ServerConversationPolicy(context.Context, string, string, string) (bool, bool, error)
 }
 type CommandSender interface {
 	SendReply(context.Context, string, string, string, string, string) (string, error)
@@ -157,9 +172,73 @@ func includes(values []string, value string) bool {
 	return false
 }
 func inScope(values []string, value string) bool { return len(values) == 0 || includes(values, value) }
+
+// scopeEvent resolves a social message to the server whose conversation has
+// command consumption enabled. Platform payloads never supply this identity.
+func (s *Commands) scopeEvent(ctx context.Context, expectedServerID string, e types.Event) (types.Event, error) {
+	// Never trust a server ID supplied by a platform payload or simulation body.
+	e.ServerID = ""
+	if e.MessageType == "" || e.MessageType == "private" && e.PeerID == "" {
+		return e, nil
+	}
+	repository, ok := s.repository.(ScopedCommandRepository)
+	if !ok {
+		return e, &ValidationError{Message: "服务器命令存储不可用"}
+	}
+	if expectedServerID != "" {
+		linked, err := repository.ServerHasConversation(ctx, expectedServerID, e.AdapterID, e.MessageType, e.PeerID)
+		if err != nil {
+			return e, err
+		}
+		if !linked {
+			return e, &ValidationError{Message: "会话未关联到当前服务器"}
+		}
+	}
+	if expectedServerID != "" {
+		e.ServerID = expectedServerID
+		return e, nil
+	}
+	serverID, err := repository.ServerForConversation(ctx, e.AdapterID, e.MessageType, e.PeerID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return e, err
+	}
+	if err == nil {
+		e.ServerID = serverID
+	}
+	return e, nil
+}
+
+func (s *Commands) candidates(ctx context.Context, e types.Event) ([]Record, types.Event, error) {
+	return s.candidatesForServer(ctx, "", e)
+}
+
+func (s *Commands) candidatesForServer(ctx context.Context, expectedServerID string, e types.Event) ([]Record, types.Event, error) {
+	e, err := s.scopeEvent(ctx, expectedServerID, e)
+	if err != nil {
+		return nil, e, err
+	}
+	repository, ok := s.repository.(ScopedCommandRepository)
+	if !ok {
+		return nil, e, &ValidationError{Message: "服务器命令存储不可用"}
+	}
+	if e.ServerID != "" {
+		items, err := repository.ListScoped(ctx, "commands", e.ServerID)
+		return items, e, err
+	}
+	if expectedServerID != "" {
+		return nil, e, &ValidationError{Message: "会话未关联到当前服务器"}
+	}
+	// Commands are server-owned. A conversation without a unique active server
+	// association must not execute a command from an arbitrary/global scope.
+	return []Record{}, e, nil
+}
+
 func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (CommandDecision, TextCommand) {
-	d := CommandDecision{CommandID: item.ID, Reason: "no_match", Args: []string{}}
+	d := CommandDecision{ServerID: e.ServerID, CommandID: item.ID, Reason: "no_match", Args: []string{}}
 	var c TextCommand
+	if item.ServerID == "" || item.ServerID != e.ServerID {
+		return d, c
+	}
 	if ValidateCommandRecord(item) != nil || json.Unmarshal([]byte(item.Detail), &c) != nil {
 		d.Reason = "invalid_config"
 		return d, c
@@ -197,16 +276,24 @@ func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (Com
 		d.Reason = "invalid_event"
 		return d, c
 	}
-	if e.MessageType != "private" {
-		g, err := s.repository.SocialGroup(ctx, e.AdapterID, e.MessageType, e.PeerID)
-		if err != nil || !g.Enabled || !g.CommandsEnabled {
-			d.Reason = "group_commands_disabled"
-			return d, c
-		}
-		if len(g.AllowedCommands) > 0 && !includes(g.AllowedCommands, item.ID) {
-			d.Reason = "group_command_not_allowed"
-			return d, c
-		}
+	server, err := s.repository.Get(ctx, "servers", e.ServerID)
+	if err != nil || !server.Enabled {
+		d.Reason = "server_disabled"
+		return d, c
+	}
+	repository, ok := s.repository.(ScopedCommandRepository)
+	if !ok {
+		d.Reason = "group_commands_disabled"
+		return d, c
+	}
+	g, err := repository.ServerSocialGroup(ctx, e.ServerID, e.AdapterID, e.MessageType, e.PeerID)
+	if err != nil || !g.Enabled || !g.CommandsEnabled {
+		d.Reason = "group_commands_disabled"
+		return d, c
+	}
+	if len(g.AllowedCommands) > 0 && !includes(g.AllowedCommands, item.ID) {
+		d.Reason = "group_command_not_allowed"
+		return d, c
 	}
 	if !inScope(c.AdapterIDs, e.AdapterID) || !inScope(c.PeerTypes, e.MessageType) || !inScope(c.PeerIDs, e.PeerID) || !inScope(c.UserIDs, e.SenderID) {
 		d.Reason = "scope_denied"
@@ -216,7 +303,7 @@ func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (Com
 	if c.Permission == "custom" {
 		record, err := s.repository.Get(ctx, "command-identities", c.IdentityID)
 		var identity CommandIdentity
-		if err == nil && record.Enabled && ValidateCommandRecord(record) == nil && json.Unmarshal([]byte(record.Detail), &identity) == nil {
+		if err == nil && record.ServerID == e.ServerID && record.Enabled && ValidateCommandRecord(record) == nil && json.Unmarshal([]byte(record.Detail), &identity) == nil {
 			for _, m := range identity.Members {
 				if m.AdapterID == e.AdapterID && m.Platform == e.Platform && (m.UserID == "" || m.UserID == e.SenderID) && (m.Role == "" || m.Role == e.SenderRole) {
 					allowed = true
@@ -248,12 +335,27 @@ func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (Com
 	return d, c
 }
 func (s *Commands) Simulate(ctx context.Context, id string, e types.Event) (CommandDecision, error) {
+	return s.simulateForServer(ctx, "", id, e)
+}
+
+func (s *Commands) SimulateForServer(ctx context.Context, serverID, id string, e types.Event) (CommandDecision, error) {
+	return s.simulateForServer(ctx, serverID, id, e)
+}
+
+func (s *Commands) simulateForServer(ctx context.Context, serverID, id string, e types.Event) (CommandDecision, error) {
 	if err := ValidateSimulationEvent(e); err != nil {
 		return CommandDecision{}, err
 	}
 	item, err := s.repository.Get(ctx, "commands", id)
 	if err != nil {
 		return CommandDecision{}, err
+	}
+	e, err = s.scopeEvent(ctx, serverID, e)
+	if err != nil {
+		return CommandDecision{}, err
+	}
+	if item.ServerID != e.ServerID {
+		return CommandDecision{}, &ValidationError{Message: "命令不属于当前服务器"}
 	}
 	d, _ := s.inspect(ctx, item, e)
 	return d, nil
@@ -281,7 +383,7 @@ func (s *Commands) limits(id string, c TextCommand, e types.Event, consume bool)
 			s.windows[key] = window[:n]
 		}
 	}
-	base := id + "\x00" + e.AdapterID
+	base := e.ServerID + "\x00" + id + "\x00" + e.AdapterID
 	peer := base + "\x00" + e.MessageType + "\x00" + e.PeerID
 	user := peer + "\x00" + e.SenderID
 	if s.cooldown[user].After(now) {
@@ -308,11 +410,30 @@ func (s *Commands) limits(id string, c TextCommand, e types.Event, consume bool)
 	return ""
 }
 func (s *Commands) Handle(ctx context.Context, e types.Event) error {
-	items, err := s.repository.List(ctx, "commands")
+	repository, ok := s.repository.(ScopedCommandRepository)
+	if !ok {
+		return &ValidationError{Message: "服务器命令存储不可用"}
+	}
+	serverIDs, err := repository.ServerIDsForConversation(ctx, e.AdapterID, e.MessageType, e.PeerID)
 	if err != nil {
-		s.logger.Error("命令列表读取失败")
+		s.logger.Error("命令会话服务器读取失败", "adapter", e.AdapterID, "peer", e.PeerID)
 		return err
 	}
+	for _, serverID := range serverIDs {
+		if err := s.handleForServer(ctx, serverID, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Commands) handleForServer(ctx context.Context, serverID string, e types.Event) error {
+	items, scopedEvent, err := s.candidatesForServer(ctx, serverID, e)
+	if err != nil {
+		s.logger.Error("命令列表读取失败", "server_id", serverID)
+		return err
+	}
+	e = scopedEvent
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	for _, item := range items {
 		d, c := s.inspect(ctx, item, e)
@@ -333,8 +454,8 @@ func (s *Commands) Handle(ctx context.Context, e types.Event) error {
 		if eventID == "" {
 			eventID = fmt.Sprint(started.UnixNano())
 		}
-		sum := sha256.Sum256([]byte(e.AdapterID + "\x00" + e.MessageType + "\x00" + e.PeerID + "\x00" + e.SenderID + "\x00" + eventID + "\x00" + item.ID))
-		audit := CommandAudit{ID: hex.EncodeToString(sum[:]), CommandID: item.ID, AdapterID: e.AdapterID, PeerType: e.MessageType, PeerID: e.PeerID, SenderID: e.SenderID, EventID: eventID, State: "reserved", Reason: d.Reason}
+		sum := sha256.Sum256([]byte(e.ServerID + "\x00" + e.AdapterID + "\x00" + e.MessageType + "\x00" + e.PeerID + "\x00" + e.SenderID + "\x00" + eventID + "\x00" + item.ID))
+		audit := CommandAudit{ID: hex.EncodeToString(sum[:]), ServerID: e.ServerID, CommandID: item.ID, AdapterID: e.AdapterID, PeerType: e.MessageType, PeerID: e.PeerID, SenderID: e.SenderID, EventID: eventID, State: "reserved", Reason: d.Reason}
 		reserved, err := s.repository.ReserveCommand(ctx, audit)
 		if err != nil {
 			return err
@@ -378,10 +499,10 @@ func (s *Commands) Handle(ctx context.Context, e types.Event) error {
 		}
 		audit.DurationMS = time.Since(started).Milliseconds()
 		if err = s.repository.FinishCommand(ctx, audit); err != nil {
-			s.logger.Error("命令审计写入失败", "execution", audit.ID)
+			s.logger.Error("命令审计写入失败", "server_id", e.ServerID, "execution", audit.ID)
 			return err
 		}
-		s.logger.Info("命令处理", "command", item.ID, "adapter", e.AdapterID, "peer", e.PeerID, "event", eventID, "result", audit.State, "reason", audit.Reason, "duration_ms", audit.DurationMS)
+		s.logger.Info("命令处理", "server_id", e.ServerID, "command", item.ID, "adapter", e.AdapterID, "peer", e.PeerID, "event", eventID, "result", audit.State, "reason", audit.Reason, "duration_ms", audit.DurationMS)
 		return nil // one matched command per event; stable ID order resolves collisions
 	}
 	return nil

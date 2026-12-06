@@ -50,6 +50,14 @@ func (s *Store) CountLogIDs(ctx context.Context, ids []string) (int, error) {
 func (s *Store) ListLogs(ctx context.Context, filter LogFilter) ([]model.LogEntry, int, error) {
 	where := []string{"1=1"}
 	args := make([]any, 0, 6)
+	if filter.ServerID != "" {
+		where = append(where, `message LIKE ?`)
+		args = append(args, `%"server_id"="`+filter.ServerID+`"%`)
+	}
+	if filter.AdapterID != "" {
+		where = append(where, `(message LIKE ? OR message LIKE ?)`)
+		args = append(args, `%"adapter_id"="`+filter.AdapterID+`"%`, `%"adapter"="`+filter.AdapterID+`"%`)
+	}
 	if filter.Level != "" {
 		where = append(where, "level=?")
 		args = append(args, filter.Level)

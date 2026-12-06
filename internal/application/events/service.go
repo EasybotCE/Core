@@ -73,6 +73,7 @@ func (h *Service) OnSocialEvent(id string, event onebot11.Event) {
 	_ = h.ProcessSocialEvent(id, event)
 }
 func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
+	event.AdapterID, event.ServerID = id, ""
 	h.adapterLogger.Debug("处理社交事件", "adapter", id, "event", event.SubType, "peerType", event.MessageType, "group", event.PeerID, "activation", isGroupActivation(event))
 	if h.socialPipeline != nil {
 		admitted, err := h.socialPipeline.Admit(h.ctx, id, event)
@@ -93,6 +94,9 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 			return nil
 		}
 	}
+	if h.handleBindingCommand(id, event) {
+		return nil
+	}
 	if h.socialProcessor != nil {
 		if err := h.socialProcessor(event); err != nil {
 			if h.socialPipeline != nil {
@@ -111,29 +115,6 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 	if event.SelfID != "" && event.SenderID == event.SelfID {
 		return nil
 	}
-	fields := strings.Fields(event.Content)
-	if len(fields) == 2 && (fields[0] == "绑定" || strings.EqualFold(fields[0], "bind")) {
-		platformType := "onebot11"
-		if adapter, err := h.records.Get(h.ctx, "adapters", id); err == nil {
-			var value struct {
-				AdapterType string `json:"adapterType"`
-			}
-			if json.Unmarshal([]byte(adapter.Detail), &value) == nil && value.AdapterType != "" {
-				platformType = value.AdapterType
-			}
-		}
-		_, bindErr := h.bindings.Confirm(h.ctx, fields[1], platformType, event.SenderID, event.SenderName, event.PeerID)
-		message := "绑定失败：验证码无效、已过期或账号冲突。"
-		if bindErr == nil {
-			message = "绑定成功。"
-		}
-		ctx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
-		defer cancel()
-		if h.sender != nil {
-			_, _ = h.sender.Send(ctx, id, "group", event.PeerID, message)
-		}
-		return nil
-	}
 	if h.router != nil {
 		content := event.Content
 		if event.OriginalContent != "" {
@@ -142,6 +123,46 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 		h.router.OnSocialEvent(event.ID, id, event.PeerID, event.SenderName, content)
 	}
 	return nil
+}
+
+// Binding commands use the challenge's server, not the conversation's command
+// consumer. Shared groups and links with commands disabled can still bind.
+func (h *Service) handleBindingCommand(id string, event onebot11.Event) bool {
+	if event.Type != "message" || event.MessageType != "group" || event.IsBot || (event.SelfID != "" && event.SenderID == event.SelfID) {
+		return false
+	}
+	fields := strings.Fields(event.Content)
+	if len(fields) != 2 || (fields[0] != "绑定" && !strings.EqualFold(fields[0], "bind")) {
+		return false
+	}
+	platformType := "onebot11"
+	if adapter, err := h.records.Get(h.ctx, "adapters", id); err == nil {
+		var value struct {
+			AdapterType string `json:"adapterType"`
+		}
+		if json.Unmarshal([]byte(adapter.Detail), &value) == nil && value.AdapterType != "" {
+			platformType = value.AdapterType
+		}
+	}
+	var bindErr error
+	confirmer, ok := h.bindings.(interface {
+		ConfirmFromConversation(context.Context, string, string, string, string, string, string, string) (model.Binding, error)
+	})
+	if !ok {
+		bindErr = errors.New("conversation binding confirmation unavailable")
+	} else {
+		_, bindErr = confirmer.ConfirmFromConversation(h.ctx, fields[1], platformType, event.SenderID, event.SenderName, id, event.MessageType, event.PeerID)
+	}
+	message := "绑定失败：验证码无效、已过期或账号冲突。"
+	if bindErr == nil {
+		message = "绑定成功。"
+	}
+	ctx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
+	defer cancel()
+	if h.sender != nil {
+		_, _ = h.sender.Send(ctx, id, "group", event.PeerID, message)
+	}
+	return true
 }
 
 func (h *Service) BridgeCallbacks() bridge.Callbacks {
@@ -153,12 +174,14 @@ func (h *Service) BridgeCallbacks() bridge.Callbacks {
 			}
 			return starter.StartBind(h.ctx, "", playerName, serverID)
 		},
-		OnGetSocialAccount: func(_ string, playerName string) (model.Binding, error) {
-			lookup, ok := h.bindings.(SocialAccountLookup)
+		OnGetSocialAccount: func(serverID string, playerName string) (model.Binding, error) {
+			lookup, ok := h.bindings.(interface {
+				GetSocialAccountForServer(context.Context, string, string) (model.Binding, error)
+			})
 			if !ok {
-				return model.Binding{}, errors.New("social account lookup unavailable")
+				return model.Binding{}, errors.New("server social account lookup unavailable")
 			}
-			return lookup.GetSocialAccount(h.ctx, playerName)
+			return lookup.GetSocialAccountForServer(h.ctx, serverID, playerName)
 		},
 		OnPlayerJoin: func(serverID string, packet bridge.SyncMessagePacket, requireBinding bool, kickMessage string) (model.BindingJoinResult, error) {
 			joiner, ok := h.bindings.(BindingJoiner)

@@ -76,10 +76,14 @@ curl -b cookies.txt -X POST "$BASE/api/v1/servers/<server-record-id>/token"
 
 ## 4. 配置 Minecraft 与社交群同步
 
-Core 通过 `sync-rules` 记录把一个 Minecraft 服务器与一个已启用的社交群连接起来。配置中的 `adapterId` 是适配器记录 ID，`groupId` 是适配器对应的群 ID。
+服务器列表使用 `GET /api/v1/servers`，每条记录附带 `bridge` 实时状态及 `groupCount`（当前服务器已关联会话数）；详情和基础设置使用 `GET/PUT /api/v1/servers/{serverId}`。没有 Bridge 运行时时，列表中的状态为 `unavailable`，不以 enabled 推断在线。
+
+服务器群/频道与私聊关联使用 `GET /api/v1/servers/{serverId}/groups` 和 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}`，关联上独立保存 linked、enabled、commandsEnabled、allowedCommands。同一会话可以关联多台服务器，各服务器设置互相独立。命令、身份、绑定接口及示例见[服务器作用域契约](SERVER_SCOPE.md)；管理界面在服务器详情中配置这些项目。
+
+聊天转发仍可使用 `sync-rules` 记录关联 Minecraft 服务器与社交群；服务器的命令功能、允许命令及会话开关则由服务器群组关联独立管理。配置中的 `adapterId` 是适配器记录 ID，`groupId` 是适配器对应的群 ID。
 
 1. 创建并启动可用的社交适配器。
-2. 用 `GET /api/v1/social/groups?adapterId=<adapter-id>` 发现或读取会话；群需要处于启用状态。更新群设置的路径为 `PUT /api/v1/social/groups/{adapterId}/{peerType}/{peerId}`，`peerType` 当前支持 `group` 或 `channel`。请求体至少包含 `enabled` 与 `commandsEnabled`，并可带 `name`、`allowedCommands`。
+2. 用 `GET /api/v1/social/groups?adapterId=<adapter-id>` 发现或读取群/频道；随后通过 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}` 设置 `linked:true`、`enabled:true`。每服务器的 `commandsEnabled` 与 `allowedCommands` 也在该关联上保存；聊天同步不要求启用命令。
 3. 创建启用的 `sync-rules` 记录：
 
 ```sh
@@ -325,23 +329,26 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 
 ## 9. 绑定管理 HTTP API
 
-下列接口都要求管理 cookie。挑战默认有效 300 秒、最多尝试 5 次；验证码成功消费一次。可选 `groupId` 将挑战限制到指定群。
+下列接口都要求管理 cookie，并使用已有服务器的路由 ID。挑战默认有效 300 秒、最多尝试 5 次；验证码只能成功消费一次。
 
 ```sh
 curl -b cookies.txt -H 'Content-Type: application/json' \
-  -d '{"playerUuid":"<Minecraft UUID>","serverId":"<server-id>","groupId":"<group-id>","lifetimeSeconds":300,"maxAttempts":5}' \
-  "$BASE/api/v1/bindings/challenges"
+  -d '{"playerUuid":"<Minecraft UUID>","lifetimeSeconds":300,"maxAttempts":5}' \
+  "$BASE/api/v1/servers/<server-id>/bindings/challenges"
 ```
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| `POST /api/v1/bindings/challenges` | 管理员创建绑定挑战 |
-| `POST /api/v1/bindings/confirm` | 管理员以 `code`、`platformType`、`accountId`、`displayName`、`groupId` 确认挑战 |
-| `GET /api/v1/bindings` | 列出绑定 |
-| `DELETE /api/v1/bindings/{id}` | 删除绑定 |
-| `GET /api/v1/bindings/audit?limit=100` | 查询绑定审计；默认/上限由服务端约束 |
+| `POST /api/v1/servers/{serverId}/bindings/challenges` | 管理员创建该服务器的绑定挑战 |
+| `POST /api/v1/servers/{serverId}/bindings/confirm` | 管理员以 code、platformType、accountId，可选 displayName 确认当前服务器的挑战 |
+| `GET /api/v1/servers/{serverId}/bindings` | 列出当前服务器的绑定 |
+| `DELETE /api/v1/servers/{serverId}/bindings/{id}` | 删除当前服务器的绑定 |
+| `GET /api/v1/servers/{serverId}/bindings/audit` | 查询当前服务器的绑定审计 |
+| `GET/PUT /api/v1/servers/{serverId}/bindings/settings` | 读取/保存 maxPlayersPerAccount，默认 2，范围 1–32；小于 1 恢复默认，大于 32 使用 32 |
 
-自动群消息确认格式为 `绑定 <验证码>`。此绑定流程已有 Core 侧处理器，但是否能由指定 Minecraft 插件发起 `START_BIND`、消费 `PLAYER_JOIN` 回调，仍需该插件实际协议互通验证。
+自动群消息确认格式为 `绑定 <验证码>`；Core 按验证码所属服务器校验当前适配器和群的启用关联。共享群可以确认不同服务器的挑战，不受命令消费方及命令允许列表限制。旧 groupId 字段不再作为授权边界；管理员 HTTP 确认是显式管理操作，不把请求体群 ID 当作平台身份。所有旧全局绑定接口返回 410。
+
+Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器隔离，真实插件互通仍待验收。完整数据模型及 API 见 [服务器作用域契约](SERVER_SCOPE.md)。
 
 ## 10. HTTP API 路由索引
 
@@ -366,9 +373,11 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 | `PUT /api/v1/social/groups/{id}/{peerType}/{peerId}` | 修改会话启用和命令范围 |
 | `GET /api/v1/bridge/status`、`GET /api/v1/bridge/{id}/status`、`POST /api/v1/bridge/{id}/send` | Bridge 状态及测试广播 |
 | `POST /api/v1/servers/{id}/token` | 轮换 Minecraft Bridge token |
-| `/api/v1/bindings/*` | 绑定管理，详见第 9 节 |
-| `POST /api/v1/commands/validate`、`simulate`、`diagnose`、`POST /api/v1/commands/{id}/simulate`、`GET /api/v1/commands/audit` | 命令配置校验、模拟诊断与审计；模拟不会实际执行 |
-| `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置 |
+| `GET /api/v1/servers`、`GET/PUT /api/v1/servers/{serverId}` | 带 Bridge 状态的服务器列表、详情和基础设置 |
+| `/api/v1/servers/{serverId}/groups/*`、`/private-accounts/*` | 服务器独立会话关联、开关与命令范围，详见服务器作用域契约 |
+| `/api/v1/servers/{serverId}/bindings/*` | 服务器绑定管理，详见第 9 节 |
+| `/api/v1/servers/{serverId}/commands/*`、`/records/command-identities/*` | 服务器命令、身份、校验、模拟、诊断与审计；模拟不会执行。旧全局命令/绑定和通用 records 中的命令/身份读写返回 410 |
+| `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置；日志查询支持 `serverId`、`adapterId`、`level`、`component`、`requestId`、`q`、`from`、`to` 分页筛选 |
 | `POST /callbacks/qq/{id}` | QQ 官方 Bot 平台回调；使用平台 Ed25519 验签，不使用管理 cookie，也不是 Minecraft 插件 API |
 
 错误通常返回 JSON `{"message":"..."}`；通用参数校验可能返回 `{"code":"validation_error","message":"..."}`。常见 HTTP 状态：`400` 请求/配置错误、`401` 未登录或登录失败、`404` 记录不存在、`409` 记录依赖冲突、`429` 频率限制、`503` 运行时不可用或目标离线。具体路由还可能返回适配器平台错误字段 `code` 和 `retryable`。

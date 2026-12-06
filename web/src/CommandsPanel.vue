@@ -4,7 +4,27 @@ import { Check, Pencil, Plus, RefreshCw, Trash2, X } from '@lucide/vue'
 import CommandDiagnostics from './components/CommandDiagnostics.vue'
 import MultiSelect from './components/MultiSelect.vue'
 import type { Entry } from './models'
-const props = defineProps<{ adapters: Entry[]; api: <T>(path: string, init?: RequestInit) => Promise<T> }>()
+const props = defineProps<{ adapters: Entry[]; serverId?: string; api: <T>(path: string, init?: RequestInit) => Promise<T> }>()
+function scoped(path: string, init?: RequestInit) {
+  if (!props.serverId) return path
+  const base = `/api/v1/servers/${encodeURIComponent(props.serverId)}`
+  if (path === '/api/v1/records?kind=commands') return `${base}/commands`
+  if (path === '/api/v1/records?kind=command-identities') return `${base}/records/command-identities`
+  if (path === '/api/v1/commands/audit') return `${base}/commands/audit`
+  if (path === '/api/v1/commands/diagnose') return `${base}/commands/diagnose`
+  if (path === '/api/v1/commands/simulate') return `${base}/commands/simulate`
+  const commandMatch = path.match(/^\/api\/v1\/commands\/([^/]+)\/simulate$/)
+  if (commandMatch) return `${base}/commands/${commandMatch[1]}/simulate`
+  const recordMatch = path.match(/^\/api\/v1\/records\/(commands|command-identities)\/([^/?]+)$/)
+  if (recordMatch) return recordMatch[1] === 'commands' ? `${base}/commands/${recordMatch[2]}` : `${base}/records/command-identities/${recordMatch[2]}`
+  if (path === '/api/v1/records') {
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) as { kind?: string } : {}
+    return body.kind === 'commands' ? `${base}/commands` : `${base}/records/command-identities`
+  }
+  if (path.startsWith('/api/v1/records/')) return path.replace('/api/v1/records/', `${base}/records/`)
+  return path
+}
+function request<T>(path: string, init?: RequestInit) { return props.api<T>(scoped(path, init), init) }
 type Command = { keyword: string; aliases: string[]; prefix: string; match: string; reply: string; permission: string; identityId: string; adapterIds: string[]; peerTypes: string[]; peerIds: string[]; userIds: string[]; minArgs: number; maxArgs: number; userCooldown: number; peerCooldown: number; perMinute: number }
 type Member = { adapterId: string; platform: string; userId: string; role: string }
 type Audit = { id: string; commandId: string; adapterId: string; peerType: string; peerId: string; senderId: string; eventId: string; state: string; reason: string; durationMs: number; updatedAt: string }
@@ -20,7 +40,7 @@ function defaults(): Command { return { keyword: '', aliases: [], prefix: '/', m
 function split(s: string) { return s.split(/[\s,，]+/).filter(Boolean) }
 function platformOf(id: string) { try { return JSON.parse(props.adapters.find(a => a.id === id)?.detail || '{}').adapterType === 'QQBot' ? 'qqbot' : 'qq' } catch { return 'qq' } }
 async function load() {
-  const [commands, roles, history] = await Promise.all([props.api<Entry[]>('/api/v1/records?kind=commands'), props.api<Entry[]>('/api/v1/records?kind=command-identities'), props.api<Audit[]>('/api/v1/commands/audit')])
+  const [commands, roles, history] = await Promise.all([request<Entry[]>('/api/v1/records?kind=commands'), request<Entry[]>('/api/v1/records?kind=command-identities'), request<Audit[]>('/api/v1/commands/audit')])
   const isPreview = (item: Entry) => { try { return 'schemaVersion' in JSON.parse(item.detail) } catch { return false } }
   items.value = commands.filter(item => !isPreview(item)); legacyPreviews.value = commands.filter(isPreview); identities.value = roles; audits.value = history
 }
@@ -31,17 +51,17 @@ function edit(item?: Entry) {
 async function save() { await run(async () => {
   command.value.aliases = split(aliases.value); command.value.peerIds = split(peerIds.value); command.value.userIds = split(userIds.value)
   const body = JSON.stringify({ kind: 'commands', name: name.value, enabled: enabled.value, detail: JSON.stringify(command.value) })
-  await props.api(editing.value ? `/api/v1/records/commands/${editing.value}` : '/api/v1/records', { method: editing.value ? 'PUT' : 'POST', body }); editing.value = null; await load(); notice.value = '命令已保存，群/频道还需在会话设置中启用命令。'
+  await request(editing.value ? `/api/v1/records/commands/${editing.value}` : '/api/v1/records', { method: editing.value ? 'PUT' : 'POST', body }); editing.value = null; await load(); notice.value = '命令已保存，群组开关可在当前服务器的“群组与频道”中调整。'
 }) }
-async function remove(item: Entry) { if (!confirm(`删除“${item.name}”？`)) return; await run(async () => { await props.api(`/api/v1/records/${item.kind}/${item.id}`, { method: 'DELETE' }); await load() }) }
-async function toggle(item: Entry) { await run(async () => { await props.api(`/api/v1/records/${item.kind}/${item.id}`, { method: 'PUT', body: JSON.stringify({ ...item, enabled: !item.enabled }) }); await load() }) }
+async function remove(item: Entry) { if (!confirm(`删除“${item.name}”？`)) return; await run(async () => { await request(`/api/v1/records/${item.kind}/${item.id}`, { method: 'DELETE' }); await load() }) }
+async function toggle(item: Entry) { await run(async () => { await request(`/api/v1/records/${item.kind}/${item.id}`, { method: 'PUT', body: JSON.stringify({ ...item, enabled: !item.enabled }) }); await load() }) }
 function editIdentity(item?: Entry) { try { identityID.value = item?.id || ''; identityName.value = item?.name || ''; identityEnabled.value = item?.enabled ?? true; members.value = item ? JSON.parse(item.detail).members : []; } catch { error.value = '身份配置格式无效' } }
 function addMember() { const id = props.adapters[0]?.id || ''; members.value.push({ adapterId: id, platform: platformOf(id), userId: '', role: '' }) }
-async function saveIdentity() { await run(async () => { await props.api(identityID.value ? `/api/v1/records/command-identities/${identityID.value}` : '/api/v1/records', { method: identityID.value ? 'PUT' : 'POST', body: JSON.stringify({ kind: 'command-identities', name: identityName.value, enabled: identityEnabled.value, detail: JSON.stringify({ members: members.value }) }) }); editIdentity(); await load(); notice.value = '命令身份已保存，立即生效。' }) }
-async function simulate() { decision.value = null; await run(async () => { decision.value = await props.api<Decision>(`/api/v1/commands/${simulation.value.commandId}/simulate`, { method: 'POST', body: JSON.stringify({ ...simulation.value, platform: platformOf(simulation.value.adapterId), type: 'message' }) }) }) }
+async function saveIdentity() { await run(async () => { await request(identityID.value ? `/api/v1/records/command-identities/${identityID.value}` : '/api/v1/records', { method: identityID.value ? 'PUT' : 'POST', body: JSON.stringify({ kind: 'command-identities', name: identityName.value, enabled: identityEnabled.value, detail: JSON.stringify({ members: members.value }) }) }); editIdentity(); await load(); notice.value = '命令身份已保存，立即生效。' }) }
+async function simulate() { decision.value = null; await run(async () => { decision.value = await request<Decision>(`/api/v1/commands/${simulation.value.commandId}/simulate`, { method: 'POST', body: JSON.stringify({ ...simulation.value, platform: platformOf(simulation.value.adapterId), type: 'message' }) }) }) }
 async function simulateDraft() { decision.value = null; await run(async () => {
   const detail = JSON.stringify({ ...command.value, aliases: split(aliases.value), peerIds: split(peerIds.value), userIds: split(userIds.value) })
-  const result = await props.api<{ result: Decision }>('/api/v1/commands/simulate', { method: 'POST', body: JSON.stringify({ detail, enabled: enabled.value, event: diagnosticEvent.value }) })
+  const result = await request<{ result: Decision }>('/api/v1/commands/simulate', { method: 'POST', body: JSON.stringify({ detail, enabled: enabled.value, event: diagnosticEvent.value }) })
   decision.value = result.result
 }) }
 function summaryOf(item: Entry) {
@@ -53,6 +73,7 @@ function summaryOf(item: Entry) {
   } catch { return '配置格式无效' }
 }
 onMounted(() => { void run(load) })
+watch(() => props.serverId, () => { void run(load) })
 const adapterOptions = computed(() => props.adapters.map(a => ({ value: a.id, label: a.name })))
 const peerTypeOptions = [
   { value: 'group', label: '普通群' },
@@ -225,7 +246,7 @@ const peerTypeOptions = [
         <pre v-if="decision.reply">{{ decision.reply }}</pre>
         <small>此结果仅检查配置、范围、参数与权限，不代表真实平台已送达；实际执行还受冷却、限流与并发限制。</small>
       </div>
-      <CommandDiagnostics :api="api" :event="diagnosticEvent" :revision="items.map(item => item.id + item.updatedAt).join(',') + identities.map(item => item.id + item.updatedAt).join(',')" />
+      <CommandDiagnostics :api="request" :event="diagnosticEvent" :revision="items.map(item => item.id + item.updatedAt).join(',') + identities.map(item => item.id + item.updatedAt).join(',')" />
     </details>
 
     <details class="command-section">

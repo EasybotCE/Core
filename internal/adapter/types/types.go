@@ -34,6 +34,9 @@ type Status struct {
 }
 
 type Event struct {
+	// ServerID is resolved from the server-conversation association, never from
+	// an untrusted platform payload. Simulations use the server route context.
+	ServerID        string          `json:"serverId,omitempty"`
 	OriginalContent string          `json:"originalContent,omitempty"`
 	Mentioned       bool            `json:"mentioned,omitempty"`
 	Platform        string          `json:"platform"`
