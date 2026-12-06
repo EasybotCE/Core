@@ -1,21 +1,28 @@
 # EasybotCE 网页管理台
 
-管理台使用 Vue 3、TypeScript 和 Tailwind CSS v4，由 Vite 构建。开发环境要求 Node.js 20.19+。
+EasybotCE 控制台使用 Vue 3、TypeScript、Vue Router、Pinia、TanStack Vue Query 和 Vite 构建。产品运行由 Go 进程提供内嵌页面和管理 API，不依赖 Node.js 或独立 Web 服务。
 
-普通用户直接运行便携包中的程序即可，无需安装前端依赖或额外启动网页服务。下载与运行方式见 [项目首页](../README.md)。
+## 构建
 
-## 构建页面
-
-在本目录 `web/` 执行：
+需要 Node.js 22.18+。在 `web/` 执行：
 
 ```powershell
 npm ci
+npm test
 npm run build
 ```
 
-页面输出到 `dist/`。Go 进程同时提供管理 API 和构建后的页面，默认地址为 `http://127.0.0.1:5001`。启动 Go 服务的命令及 `EASYBOT_CONFIG` 配置见 [开发说明](../docs/开发说明.md)。
+需要编译完整发布包时，在仓库根目录执行 `node build.mjs`。脚本构建页面、将其复制到 Go embed 目录并编译程序。
 
-需要完整便携包时，在仓库根目录执行 `node build.mjs`，脚本会完成依赖安装、前端构建、Go 编译及打包。
+## 开发
+
+从仓库根目录执行 `node build.mjs` 或按[开发说明](../docs/开发说明.md)配置环境。可以在 `web/` 另开终端运行 `npm run dev` 开启热更新。Vite 仅为开发工具；默认 API/页面端口为 5001，Bridge 独立使用 26991。
+
+页面分区、路由、API 和当前未完成功能清单见[WebUI 重构说明](../docs/WEBUI.md)。服务器数据归属及接口以[服务器作用域说明](../docs/SERVER_SCOPE.md)为准。
+
+## 相关排错文档
+
+QQ 事件、群内启用和消息发送排错说明仍保留在本页后半部分，因其包含真实平台验证注意事项。详情不构成对真实账号可用性的声明。
 
 ## QQ 消息发送排错
 

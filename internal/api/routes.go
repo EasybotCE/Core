@@ -32,6 +32,7 @@ func (s *server) registerRecordRoutes(mux *http.ServeMux) {
 		mux.HandleFunc(pattern, s.withServerScope(handler))
 	}
 	serverRoute("GET /api/v1/servers/{serverId}", s.getServer)
+	serverRoute("GET /api/v1/servers/{serverId}/bridge", s.serverBridgeSnapshot)
 	serverRoute("PUT /api/v1/servers/{serverId}", s.updateServer)
 	serverRoute("GET /api/v1/servers/{serverId}/groups", s.serverGroups)
 	serverRoute("PUT /api/v1/servers/{serverId}/private-accounts/{adapterId}/{accountId}", s.setServerPrivateAccount)

@@ -5,4 +5,4 @@ export type LogPage = { items: LogEntry[]; total: number; limit: number; offset:
 export type LogStatus = { level: string; persistent: boolean; retentionDays: number; maxRows: number; droppedWrites: number; failedWrites: number }
 export type AdapterStatus = {
  transport?: string; lastReceivedAt?: string; queueError?: string; state: 'stopped' | 'starting' | 'connected' | 'reconnecting' | 'stopping' | 'failed'; lastError?: string; lastErrorCode?: string; droppedEvents?: number; reconnectCount: number; selfId?: string; nickname?: string }
-export type BridgeStatus = { serverId: string; serverName: string; state: 'offline' | 'online' | 'unavailable'; pluginVersion?: string; onlinePlayers: number; lastSeenAt?: string }
+export type BridgeStatus = { serverId: string; serverName: string; state: 'offline' | 'online' | 'unavailable'; pluginVersion?: string; onlinePlayers: number; playersKnown?: boolean; lastSeenAt?: string }

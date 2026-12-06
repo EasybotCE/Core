@@ -1,6 +1,6 @@
 # EasyBotCE API 调用手册
 
-本文说明当前 Core 中可调用的管理 HTTP API，以及 Minecraft 插件连接 Core 所用的 Bridge WebSocket v2 协议。接口说明以当前路由和运行时代码为准；不代表尚未实现的 Minecraft 插件本体，也不替代真实服务端互通验收。
+本文说明当前 Core 中可调用的管理 HTTP API，以及 Minecraft 插件连接 Core 所用的 Bridge WebSocket v2 协议。接口说明以当前路由和运行时代码为准；不代表尚未实现的 Minecraft 插件本体，也不替代真实服务端互通验收。目标页面结构和 Bridge 聚合快照设计见 [WebUI 设计规格](WEBUI.md)、[API Bridge 快照](API_BRIDGE_SNAPSHOT.md) 与 [ADR 0001](adr/0001-server-detail-workspace.md)。聚合快照已实现，字段、缓存和插件查询支持边界以快照契约为准。
 
 ## 1. 地址与传输
 
@@ -76,7 +76,7 @@ curl -b cookies.txt -X POST "$BASE/api/v1/servers/<server-record-id>/token"
 
 ## 4. 配置 Minecraft 与社交群同步
 
-服务器列表使用 `GET /api/v1/servers`，每条记录附带 `bridge` 实时状态及 `groupCount`（当前服务器已关联会话数）；详情和基础设置使用 `GET/PUT /api/v1/servers/{serverId}`。没有 Bridge 运行时时，列表中的状态为 `unavailable`，不以 enabled 推断在线。
+服务器列表使用 `GET /api/v1/servers`，每条记录附带 `bridge` 实时状态及 `groupCount`（当前服务器已关联会话数）；详情和基础设置使用 `GET/PUT /api/v1/servers/{serverId}`。没有 Bridge 运行时时，列表中的状态为 `unavailable`，不以 enabled 推断在线。服务器记录中的 `address` 是身份/备注字段，不是 Bridge 拨号目标；Bridge 监听地址、端口、TLS 和路径属于 Core 全局配置。
 
 服务器群/频道与私聊关联使用 `GET /api/v1/servers/{serverId}/groups` 和 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}`，关联上独立保存 linked、enabled、commandsEnabled、allowedCommands。同一会话可以关联多台服务器，各服务器设置互相独立。命令、身份、绑定接口及示例见[服务器作用域契约](SERVER_SCOPE.md)；管理界面在服务器详情中配置这些项目。
 
@@ -372,6 +372,7 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `GET /api/v1/social/groups?adapterId={id}` | 发现并列出已观测群/频道 |
 | `PUT /api/v1/social/groups/{id}/{peerType}/{peerId}` | 修改会话启用和命令范围 |
 | `GET /api/v1/bridge/status`、`GET /api/v1/bridge/{id}/status`、`POST /api/v1/bridge/{id}/send` | Bridge 状态及测试广播 |
+| `GET /api/v1/servers/{serverId}/bridge` | Bridge 聚合快照；契约、缓存与子块降级见 [API Bridge 快照](API_BRIDGE_SNAPSHOT.md) |
 | `POST /api/v1/servers/{id}/token` | 轮换 Minecraft Bridge token |
 | `GET /api/v1/servers`、`GET/PUT /api/v1/servers/{serverId}` | 带 Bridge 状态的服务器列表、详情和基础设置 |
 | `/api/v1/servers/{serverId}/groups/*`、`/private-accounts/*` | 服务器独立会话关联、开关与命令范围，详见服务器作用域契约 |

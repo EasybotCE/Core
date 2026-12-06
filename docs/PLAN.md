@@ -100,9 +100,9 @@ EasyBot 是连接 Minecraft 服务器与 QQ 等社交平台的机器人管理工
 - API 使用 `/api/v1` 版本前缀；统一分页、过滤、错误码、认证和 OpenAPI 文档。
 - 管理实时状态优先使用 SSE；只有需要双向低延迟交互的场景再采用 WebSocket。
 
-### 前端：Vue 3 + TypeScript + Tailwind CSS v4
+### 前端：Vue 3 + TypeScript + Vite（现状说明）
 
-- Vue 3 Composition API、TypeScript 严格模式、Vite 构建、Tailwind CSS v4。
+- 当前重构后的管理台使用 Vue 3 Composition API、TypeScript、Vue Router、Pinia、TanStack Vue Query、Vite 和原生 CSS；本节旧方案不再作为当前实现约束。
 - 按业务域组织页面和 API client；定义可复用表格、表单、确认、空状态和错误展示模式。
 - 通过 OpenAPI 类型或明确的共享契约保持前后端 DTO 一致；密钥字段只提供写入/轮换，不回显明文。
 - 首期页面优先服务运维任务：总览、连接管理、同步规则、玩家/绑定、命令、日志、系统设置。

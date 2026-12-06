@@ -67,3 +67,13 @@ func writeBridgeStatusError(w http.ResponseWriter, err error) {
 		http.Error(w, "bridge status unavailable", http.StatusInternalServerError)
 	}
 }
+
+func (s *server) serverBridgeSnapshot(w http.ResponseWriter, r *http.Request) {
+	snapshot, err := s.snapshotService.Read(r.Context(), r.PathValue("serverId"), application.ParseSnapshotRefresh(r.URL.Query().Get("refresh")))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, snapshot)
+}
