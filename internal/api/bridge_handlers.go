@@ -58,6 +58,22 @@ func (s *server) rotateServerToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// serverToken 只读返回当前服务器的接入令牌。令牌按服务器独立生成，
+// 用于该服务器上的插件认证；响应禁止缓存，页面只在显式操作后才展示。
+func (s *server) serverToken(w http.ResponseWriter, r *http.Request) {
+	result, err := s.serverService.Token(r.Context(), r.PathValue("serverId"))
+	if err != nil {
+		if errors.Is(err, application.ErrServerTokenGeneration) {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"message": err.Error()})
+		} else {
+			writeStoreError(w, err)
+		}
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, result)
+}
+
 func writeBridgeStatusError(w http.ResponseWriter, err error) {
 	if errors.Is(err, application.ErrBridgeRuntimeUnavailable) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"message": err.Error()})

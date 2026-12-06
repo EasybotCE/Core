@@ -93,12 +93,16 @@ func TestServerTokenCreateAndUpdate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		token := serverToken(item.Detail)
+		if serverToken(item.Detail) != "" {
+			t.Fatalf("创建响应回显了令牌: %s", item.Detail)
+		}
+		stored := repo.items[item.ID].Detail
+		token := serverToken(stored)
 		if token == "" {
 			t.Fatalf("token missing for %q", detail)
 		}
-		if (token == "already" || token == "compat") && item.Detail != detail {
-			t.Fatalf("compatible token changed: %s", item.Detail)
+		if (token == "already" || token == "compat") && stored != detail {
+			t.Fatalf("compatible token changed: %s", stored)
 		}
 		if token != "already" && token != "compat" && len(token) != 48 {
 			t.Fatalf("generated token length = %d", len(token))
@@ -179,5 +183,99 @@ func TestSetServerTokenHandlesNullJSON(t *testing.T) {
 	detail, err := setServerToken("null", "token")
 	if err != nil || serverToken(detail) != "token" {
 		t.Fatalf("set token = %q, %v", detail, err)
+	}
+}
+
+func TestServerTokenIsPerServerAndReadable(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	records := NewRecords(repo)
+	ctx := context.Background()
+	first, err := records.Create(ctx, Record{Kind: "servers", Name: "生存服", Detail: `{"address":"mc.example.com:25565"}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := records.Create(ctx, Record{Kind: "servers", Name: "创造服", Detail: `{"address":"creative.example.com:25566"}`, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstToken, secondToken := serverToken(repo.items[first.ID].Detail), serverToken(repo.items[second.ID].Detail)
+	if len(firstToken) != 48 || len(secondToken) != 48 || firstToken == secondToken {
+		t.Fatalf("每台服务器应各自生成令牌: %q %q", firstToken, secondToken)
+	}
+
+	var output strings.Builder
+	service := NewServers(repo, nil, slog.New(slog.NewTextHandler(&output, nil)))
+	view, err := service.Token(ctx, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.ServerID != first.ID || view.Token != firstToken {
+		t.Fatalf("token view = %#v, want %q", view, firstToken)
+	}
+	if other, err := service.Token(ctx, second.ID); err != nil || other.Token != secondToken {
+		t.Fatalf("second token view = %#v, %v", other, err)
+	}
+	// 重复查看不应轮换令牌。
+	if again, err := service.Token(ctx, first.ID); err != nil || again.Token != firstToken {
+		t.Fatalf("repeated view rotated token: %#v %v", again, err)
+	}
+	// 服务器详情等其他字段保持不变。
+	if !strings.Contains(repo.items[first.ID].Detail, `"address":"mc.example.com:25565"`) {
+		t.Fatalf("token view damaged stored config: %s", repo.items[first.ID].Detail)
+	}
+	if !strings.Contains(output.String(), "生存服") {
+		t.Fatal("token view audit log missing")
+	}
+	if strings.Contains(output.String(), firstToken) {
+		t.Fatal("审计日志记录了令牌内容")
+	}
+}
+
+func TestServerTokenBackfillsLegacyRecord(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	repo.items["legacy"] = Record{ID: "legacy", Kind: "servers", Name: "历史服务器", Detail: `{"address":"old.example.com:25565"}`, Enabled: true}
+	service := NewServers(repo, nil, nil)
+	view, err := service.Token(context.Background(), "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Token) != 48 {
+		t.Fatalf("legacy token = %q", view.Token)
+	}
+	stored := repo.items["legacy"].Detail
+	if serverToken(stored) != view.Token || !strings.Contains(stored, `"address":"old.example.com:25565"`) {
+		t.Fatalf("legacy record not backfilled: %s", stored)
+	}
+}
+
+func TestServerTokenViewErrors(t *testing.T) {
+	repo := newRecordRepositoryFake()
+	service := NewServers(repo, nil, nil)
+	if _, err := service.Token(context.Background(), "missing"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing server = %v", err)
+	}
+	repo.items["bad"] = Record{ID: "bad", Kind: "servers", Name: "bad", Detail: "{"}
+	_, err := service.Token(context.Background(), "bad")
+	requireValidation(t, err, "stored server config is invalid JSON")
+}
+
+func TestRedactServerTokenRemovesAllKnownKeys(t *testing.T) {
+	detail, err := RedactServerToken(`{"address":"mc.example.com:25565","token":"a","Token":"b","serverToken":"c"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serverToken(detail) != "" || strings.Contains(detail, `"a"`) || strings.Contains(detail, `"b"`) || strings.Contains(detail, `"c"`) {
+		t.Fatalf("redacted detail still carries token: %s", detail)
+	}
+	if !strings.Contains(detail, `"address":"mc.example.com:25565"`) {
+		t.Fatalf("redaction dropped unrelated fields: %s", detail)
+	}
+	for detail, want := range map[string]string{"": "{}", "null": "{}", "{}": "{}", `{"port":1}`: `{"port":1}`} {
+		if got, err := RedactServerToken(detail); err != nil || got != want {
+			t.Fatalf("redact(%q) = %q, %v; want %q", detail, got, err, want)
+		}
+	}
+	if _, err := RedactServerToken("{"); err == nil {
+		t.Fatal("malformed detail redacted without error")
 	}
 }

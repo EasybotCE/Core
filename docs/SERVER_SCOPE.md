@@ -24,7 +24,7 @@
 - 服务器记录保存游戏服务器名称、`address`、启用状态、绑定验证和拒绝提示等管理信息。
 - `address` 是服务器身份和备注字段，不参与 Bridge 连接状态判断，也不是 EasybotCE 的拨号目标。
 - EasybotCE 是 Bridge 服务端，Minecraft 插件主动连接 Core。Bridge 监听地址、端口、TLS 和路径是 Core 全局配置，不写入服务器记录。
-- 服务器记录中的 Bridge token 用于插件认证；token 只在创建或轮换时返回，默认在 UI 中隐藏。
+- 服务器记录中的 Bridge token 用于插件认证；每台服务器各自生成独立令牌，列表与详情响应不回显，页面通过“查看当前令牌”显式读取，也可轮换。
 - Bridge 在线、离线、未运行时分别表达为实际连接状态；不能仅凭 `enabled` 推断在线。
 
 ## 现有 HTTP 接口
@@ -36,6 +36,7 @@
 | `GET /api/v1/servers` | 服务器记录列表，每条附带 `bridge` 实时状态；没有 Bridge 运行时则状态为 `unavailable` |
 | `GET /api/v1/servers/{serverId}` | 服务器详情及 Bridge 状态 |
 | `PUT /api/v1/servers/{serverId}` | 更新当前服务器的名称、detail 和 enabled；省略 token 保留已有值 |
+| `GET /api/v1/servers/{serverId}/token` | 读取当前服务器令牌；历史记录缺令牌时就地补齐，不轮换、不断开会话 |
 | `POST /api/v1/servers/{serverId}/token` | 轮换 Bridge token 并断开当前会话 |
 | `GET /api/v1/servers/{serverId}/groups` | 平台已发现会话及当前服务器的独立关联设置，也返回已关联私聊 |
 | `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}` | 保存关联、会话开关及允许命令；`linked:false` 解除关联 |

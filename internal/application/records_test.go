@@ -106,21 +106,30 @@ func TestRecordsServerTokenDefaultsAndPreservation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		token := serverToken(item.Detail)
+		if serverToken(item.Detail) != "" {
+			t.Fatalf("创建响应回显了令牌: %s", item.Detail)
+		}
+		stored := repo.items[item.ID].Detail
+		token := serverToken(stored)
 		if token == "" {
 			t.Fatalf("token missing for %q", detail)
 		}
-		if strings.Contains(detail, "legacy") && item.Detail != detail {
-			t.Fatalf("explicit token changed: %s", item.Detail)
+		if strings.Contains(detail, "legacy") && stored != detail {
+			t.Fatalf("explicit token changed: %s", stored)
 		}
 		updated, err := service.Update(ctx, Record{ID: item.ID, Kind: "servers", Name: "renamed", Detail: `{"port":1234}`})
-		if err != nil || serverToken(updated.Detail) != token || !strings.Contains(updated.Detail, `"port":1234`) {
-			t.Fatalf("token was not preserved with other fields: %#v %v", updated, err)
+		if err != nil {
+			t.Fatal(err)
 		}
-		updated.Detail = `{"token":"explicit-replacement"}`
-		updated, err = service.Update(ctx, updated)
-		if err != nil || serverToken(updated.Detail) != "explicit-replacement" {
-			t.Fatalf("explicit token replacement failed: %#v %v", updated, err)
+		if serverToken(updated.Detail) != "" {
+			t.Fatalf("更新响应回显了令牌: %s", updated.Detail)
+		}
+		if got := serverToken(repo.items[item.ID].Detail); got != token || !strings.Contains(repo.items[item.ID].Detail, `"port":1234`) {
+			t.Fatalf("token was not preserved with other fields: %s", repo.items[item.ID].Detail)
+		}
+		_, err = service.Update(ctx, Record{ID: item.ID, Kind: "servers", Name: "renamed", Detail: `{"token":"explicit-replacement","port":1234}`})
+		if err != nil || serverToken(repo.items[item.ID].Detail) != "explicit-replacement" {
+			t.Fatalf("explicit token replacement failed: %s %v", repo.items[item.ID].Detail, err)
 		}
 	}
 	saves := repo.saves

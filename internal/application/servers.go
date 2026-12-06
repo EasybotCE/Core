@@ -74,6 +74,58 @@ type ServerToken struct {
 	Token    string `json:"token"`
 }
 
+// serverTokenKeys 覆盖历史写法；令牌属于单台服务器，公开响应一律移除这些字段。
+var serverTokenKeys = []string{"token", "Token", "serverToken"}
+
+// Token 读取服务器当前令牌。历史记录缺少令牌时就地补齐并持久化，
+// 保证每台服务器都有独立令牌可查看。查看动作只记录服务器名称，不记录令牌内容。
+func (s *Servers) Token(ctx context.Context, id string) (ServerToken, error) {
+	record, err := s.repository.Get(ctx, "servers", id)
+	if err != nil {
+		return ServerToken{}, err
+	}
+	token := serverToken(record.Detail)
+	if token == "" {
+		token, err = newServerToken()
+		if err != nil {
+			return ServerToken{}, ErrServerTokenGeneration
+		}
+		detail, err := setServerToken(record.Detail, token)
+		if err != nil {
+			return ServerToken{}, &ValidationError{Message: "stored server config is invalid JSON"}
+		}
+		record.Detail = detail
+		if _, err := s.repository.Save(ctx, record); err != nil {
+			return ServerToken{}, err
+		}
+	}
+	if s.logger != nil {
+		s.logger.Info("Minecraft server token viewed: " + record.Name)
+	}
+	return ServerToken{ServerID: record.ID, Token: token}, nil
+}
+
+// RedactServerToken 移除服务器详情中的令牌字段；公开 API 只通过令牌端点返回令牌。
+func RedactServerToken(detail string) (string, error) {
+	values := make(map[string]json.RawMessage)
+	if strings.TrimSpace(detail) != "" {
+		if err := json.Unmarshal([]byte(detail), &values); err != nil {
+			return detail, err
+		}
+	}
+	for _, key := range serverTokenKeys {
+		delete(values, key)
+	}
+	if len(values) == 0 {
+		return "{}", nil
+	}
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return detail, err
+	}
+	return string(encoded), nil
+}
+
 func (s *Servers) RotateToken(ctx context.Context, id string) (ServerToken, error) {
 	record, err := s.repository.Get(ctx, "servers", id)
 	if err != nil {

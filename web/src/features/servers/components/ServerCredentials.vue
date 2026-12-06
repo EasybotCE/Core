@@ -11,6 +11,7 @@ const router = useRouter()
 const rotate = useAction()
 const copy = useAction()
 const refresh = useAction()
+const view = useAction()
 const refreshedSnapshot = shallowRef<BridgeSnapshot>()
 const snapshot = computed(() => {
   const supplied = props.snapshot?.serverId === props.server.id ? props.snapshot : undefined
@@ -34,6 +35,8 @@ const configTemplate = computed(() => template.value
 const token = shallowRef('')
 const tokenVisible = shallowRef(false)
 const tokenNotice = shallowRef('')
+// 令牌来源：轮换得到的新令牌，或显式查看当前服务器的既有令牌。
+const tokenSource = shallowRef<'rotate' | 'view' | ''>('')
 let tokenTimer: ReturnType<typeof setTimeout> | undefined
 let secretEpoch = 0
 let active = true
@@ -44,7 +47,29 @@ function clearToken(message = '') {
   tokenTimer = undefined
   token.value = ''
   tokenVisible.value = false
+  tokenSource.value = ''
   tokenNotice.value = message
+}
+async function loadToken() {
+  if (view.pending.value || rotate.pending.value) return
+  if (token.value) {
+    tokenVisible.value = true
+    return
+  }
+  clearToken()
+  const epoch = secretEpoch
+  const serverId = props.server.id
+  const result = await view.run('读取服务器令牌', () => api.serverToken(serverId), '已读取当前服务器令牌')
+  // 导航、停用、隐藏页面或切换服务器后，迟到的响应不得重新显示凭据。
+  if (!result.ok || !active || epoch !== secretEpoch || serverId !== props.server.id) return
+  if (!result.value.token) {
+    tokenNotice.value = '令牌响应为空，请稍后重试。'
+    return
+  }
+  token.value = result.value.token
+  tokenSource.value = 'view'
+  tokenNotice.value = '这是当前服务器的接入令牌，默认隐藏。仅在本页内存保留 60 秒，复制成功或隐藏后立即清除。'
+  tokenTimer = setTimeout(() => clearToken('令牌已到期并清除；需要时请重新查看。'), 60_000)
 }
 async function rotateToken() {
   if (rotate.pending.value) return
@@ -65,6 +90,7 @@ async function rotateToken() {
     return
   }
   token.value = result.value.token
+  tokenSource.value = 'rotate'
   tokenNotice.value = '新令牌已生成，默认隐藏。仅在本页内存保留 60 秒，复制成功或隐藏后立即清除。'
   tokenTimer = setTimeout(() => clearToken('新令牌已到期并清除，请使用已写入插件的令牌；如未保存，可重新轮换。'), 60_000)
 }
@@ -146,11 +172,13 @@ onScopeDispose(() => {
           <p v-if="listener?.isWildcard" class="muted">当前监听使用通配地址，插件需要填写可访问的主机地址。</p>
         </template>
         <p v-else class="muted">Core 尚未提供可用的接入模板，取得实际监听信息后再配置插件。</p>
-        <div class="credential-actions"><ActionButton variant="danger" :busy="rotate.pending.value" busy-label="轮换中…" @click="rotateToken">生成 / 轮换令牌</ActionButton></div>
+        <p class="muted">每台 Minecraft 服务器使用各自独立的令牌，只用于本服务器的插件认证；更换服务器时请使用该服务器自己的令牌。</p>
+        <div class="credential-actions"><ActionButton :busy="view.pending.value" busy-label="读取中…" @click="loadToken">查看当前令牌</ActionButton><ActionButton variant="danger" :busy="rotate.pending.value" busy-label="轮换中…" @click="rotateToken">生成 / 轮换令牌</ActionButton></div>
+        <p v-if="view.error.value" class="inline-error" role="alert">{{ view.error.value }}</p>
         <p v-if="rotate.error.value" class="inline-error" role="alert">{{ rotate.error.value }}</p>
-        <div v-if="token" class="secret-result" aria-label="临时令牌操作结果">
-          <label v-if="tokenVisible" class="secret-label">新 Bridge 令牌<input :value="token" readonly autocomplete="off" spellcheck="false" aria-label="新 Bridge 令牌"></label>
-          <p v-else class="muted">新令牌已隐藏</p>
+        <div v-if="token" class="secret-result" aria-label="服务器令牌操作结果">
+          <label v-if="tokenVisible" class="secret-label">{{ tokenSource === 'view' ? '当前服务器令牌' : '新 Bridge 令牌' }}<input :value="token" readonly autocomplete="off" spellcheck="false" :aria-label="tokenSource === 'view' ? '当前服务器令牌' : '新 Bridge 令牌'"></label>
+          <p v-else class="muted">{{ tokenSource === 'view' ? '当前令牌已隐藏' : '新令牌已隐藏' }}</p>
           <div class="credential-actions">
             <ActionButton v-if="!tokenVisible" @click="tokenVisible = true">显示令牌</ActionButton>
             <ActionButton :busy="copy.pending.value" busy-label="复制中…" @click="copyToken">复制令牌</ActionButton>

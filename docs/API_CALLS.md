@@ -34,7 +34,7 @@ curl -b cookies.txt "$BASE/api/v1/auth/session"
 
 ## 3. Minecraft 服务端记录与令牌
 
-Bridge 只接受已创建且 `enabled: true` 的 `servers` 记录。创建记录时，`detail` 是一个 JSON 字符串；Core 会在其中自动生成随机 Bridge token。保存响应里的服务器记录 `id` 和 `detail.token`，分别填入插件的 `server_id` 与本地共享密钥配置。不要把 token 放入日志、聊天或公开问题报告。
+Bridge 只接受已创建且 `enabled: true` 的 `servers` 记录。创建记录时，`detail` 是一个 JSON 字符串；Core 会为**每台服务器单独生成**一把随机 Bridge token，不同服务器之间的 token 互不相同。令牌不在服务器列表或详情响应中回显，需要通过令牌端点读取，分别填入插件的 `server_id` 与本地共享密钥配置。不要把 token 放入日志、聊天或公开问题报告。
 
 ```sh
 curl -b cookies.txt -H 'Content-Type: application/json' \
@@ -42,14 +42,14 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
   "$BASE/api/v1/records"
 ```
 
-典型响应（时间和 ID 示例）：
+典型响应（时间和 ID 示例，`detail` 中不含 token）：
 
 ```json
 {
   "id": "<server-record-id>",
   "kind": "servers",
   "name": "生存服",
-  "detail": "{\"token\":\"<随机令牌>\"}",
+  "detail": "{}",
   "enabled": true,
   "createdAt": "2026-01-01T00:00:00Z",
   "updatedAt": "2026-01-01T00:00:00Z"
@@ -58,7 +58,13 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 
 注意：`detail` 的外层类型是字符串，字符串内容才是 JSON。更新服务器记录可使用 `PUT /api/v1/records/servers/{id}`，请求包含 `name`、`detail` 和 `enabled`。如果更新 detail 时省略 token，Core 会保留原 token；停用记录或更换 token 会撤销当前连接。
 
-管理员也可以轮换令牌：
+查看当前服务器令牌（只读，不轮换、不会断开连接）：
+
+```sh
+curl -b cookies.txt "$BASE/api/v1/servers/<server-record-id>/token"
+```
+
+返回 `200 {"serverId":"...","token":"<当前令牌>"}`，并带 `Cache-Control: no-store`。历史记录若缺少令牌，该端点会就地生成并保存，使每台服务器始终有独立令牌。管理员也可以轮换令牌：
 
 ```sh
 curl -b cookies.txt -X POST "$BASE/api/v1/servers/<server-record-id>/token"
@@ -69,7 +75,7 @@ curl -b cookies.txt -X POST "$BASE/api/v1/servers/<server-record-id>/token"
 服务器 detail 可选加入绑定设置，例如：
 
 ```json
-{"token":"<令牌>","requireBinding":true,"kickMessage":"请先绑定账号：绑定 #code（#time 后过期）"}
+{"requireBinding":true,"kickMessage":"请先绑定账号：绑定 #code（#time 后过期）"}
 ```
 
 若启用 `requireBinding`，未绑定玩家加入时会通过 `PLAYER_JOIN` 回调要求插件踢出玩家并显示提示；不要仅凭配置写入成功就推断插件已实现或已执行该回调。
@@ -373,6 +379,7 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `PUT /api/v1/social/groups/{id}/{peerType}/{peerId}` | 修改会话启用和命令范围 |
 | `GET /api/v1/bridge/status`、`GET /api/v1/bridge/{id}/status`、`POST /api/v1/bridge/{id}/send` | Bridge 状态及测试广播 |
 | `GET /api/v1/servers/{serverId}/bridge` | Bridge 聚合快照；契约、缓存与子块降级见 [API Bridge 快照](API_BRIDGE_SNAPSHOT.md) |
+| `GET /api/v1/servers/{serverId}/token` | 读取当前服务器令牌，`no-store`，不轮换、不断开会话 |
 | `POST /api/v1/servers/{id}/token` | 轮换 Minecraft Bridge token |
 | `GET /api/v1/servers`、`GET/PUT /api/v1/servers/{serverId}` | 带 Bridge 状态的服务器列表、详情和基础设置 |
 | `/api/v1/servers/{serverId}/groups/*`、`/private-accounts/*` | 服务器独立会话关联、开关与命令范围，详见服务器作用域契约 |

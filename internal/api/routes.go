@@ -93,6 +93,10 @@ func (s *server) registerBridgeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/bridge/status", s.bridgeStatuses)
 	mux.HandleFunc("GET /api/v1/bridge/{id}/status", s.bridgeStatus)
 	mux.HandleFunc("POST /api/v1/bridge/{id}/send", s.bridgeSend)
+	serverRoute := func(pattern string, handler http.HandlerFunc) {
+		mux.HandleFunc(pattern, s.withServerScope(handler))
+	}
+	serverRoute("GET /api/v1/servers/{serverId}/token", s.serverToken)
 	mux.HandleFunc("POST /api/v1/servers/{id}/token", s.rotateServerToken)
 }
 
