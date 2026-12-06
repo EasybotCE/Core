@@ -1,27 +1,11 @@
 package api
 
 import (
-	"easybot/internal/model"
 	"net/http"
 )
 
 func (s *server) socialGroups(w http.ResponseWriter, r *http.Request) {
 	result, err := s.socialService.List(r.Context(), r.URL.Query().Get("adapterId"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-func (s *server) saveSocialGroup(w http.ResponseWriter, r *http.Request) {
-	var g model.SocialGroup
-	if !decode(w, r, &g) {
-		return
-	}
-	g.AdapterID = r.PathValue("id")
-	g.PeerType = r.PathValue("peerType")
-	g.PeerID = r.PathValue("peerId")
-	result, err := s.socialService.Save(r.Context(), g)
 	if err != nil {
 		writeStoreError(w, err)
 		return

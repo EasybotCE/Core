@@ -48,7 +48,6 @@ export const api = {
   updateRecord: (serverId: string, kind: 'commands' | 'command-identities', id: string, payload: unknown) => request<import('../../models').Entry>(`/api/v1/servers/${encodeURIComponent(serverId)}/records/${kind}/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteRecord: (serverId: string, kind: 'commands' | 'command-identities', id: string) => request<void>(`/api/v1/servers/${encodeURIComponent(serverId)}/records/${kind}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   logs: (query = '') => request<import('../../models').LogPage>(`/api/v1/logs?limit=100${query ? `&${query}` : ''}`),
-  allRecords: (kind: string) => request<import('../../models').Entry[]>(`/api/v1/records?kind=${encodeURIComponent(kind)}`),
   create: (payload: unknown) => request<import('../../models').Entry>('/api/v1/records', { method: 'POST', body: JSON.stringify(payload) }),
   createAdapter: (payload: unknown) => request<import('../../models').Entry>('/api/v1/adapter/create', { method: 'POST', body: JSON.stringify(payload) }),
   testAdapter: (id: string) => request<Record<string, unknown>>(`/api/v1/adapter/${encodeURIComponent(id)}/test`, { method: 'POST' }),

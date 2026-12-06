@@ -56,7 +56,7 @@ func TestChannelAtCommandStripsOnlyLeadingMention(t *testing.T) {
 	}
 }
 
-func TestGroupActivationMentionNormalization(t *testing.T) {
+func TestGroupMentionNormalization(t *testing.T) {
 	for _, content := range []string{" 启用 ", "<@!123> 启用", "<@123> 启用"} {
 		var got Event
 		r := NewQQRuntime("a", QQConfig{}, func(e Event) { got = e })
@@ -113,7 +113,7 @@ func TestGeneralGroupMessageAuthorIDFallback(t *testing.T) {
 	}
 }
 
-func TestObservedOpaqueGroupMentionActivation(t *testing.T) {
+func TestObservedOpaqueGroupMentionNormalization(t *testing.T) {
 	const own = "896A8B072B0CBB44EDB4DA5F0EDCF6B6"
 	for _, tc := range []struct {
 		text, want string

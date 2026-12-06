@@ -36,17 +36,6 @@ func TestSharedGroupChatUsesEachServersAssociation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Old platform-directory preferences cannot override an enabled
-			// server-specific link or enable a link on another server.
-			global, err := db.SocialGroup(ctx, adapterID, "group", "999")
-			if err != nil {
-				t.Fatal(err)
-			}
-			global.Enabled = false
-			if _, err = db.SaveSocialGroup(ctx, global); err != nil {
-				t.Fatal(err)
-			}
-
 			router.OnMinecraftChat(two.ID, SyncMessagePacket{Message: "from second", Player: PlayerInfo{PlayerName: "Steve"}})
 			_, sent := social.last()
 			if sent != (mode == "enabled") {

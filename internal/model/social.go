@@ -4,19 +4,16 @@ import (
 	"time"
 )
 
-// SocialGroup scopes preferences to a concrete adapter and conversation type.
-// A discovered conversation is disabled until an administrator opts it in.
+// SocialGroup is a conversation discovered by an adapter. The adapter side keeps
+// discovery and basic profile only; enablement, command switches and allow lists
+// live on ServerSocialGroup so that one server never changes another's state.
 type SocialGroup struct {
-	ActivationBlocked bool      `json:"activationBlocked"`
-	ServerIDs         []string  `json:"serverIds"`
-	AllowedCommands   []string  `json:"allowedCommands"`
-	AdapterID         string    `json:"adapterId"`
-	PeerType          string    `json:"peerType"`
-	PeerID            string    `json:"peerId"`
-	Name              string    `json:"name"`
-	Enabled           bool      `json:"enabled"`
-	CommandsEnabled   bool      `json:"commandsEnabled"`
-	UpdatedAt         time.Time `json:"updatedAt"`
+	ServerIDs []string  `json:"serverIds"`
+	AdapterID string    `json:"adapterId"`
+	PeerType  string    `json:"peerType"`
+	PeerID    string    `json:"peerId"`
+	Name      string    `json:"name"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // ServerSocialGroup is one server’s independent configuration for a platform conversation.
@@ -29,10 +26,4 @@ type ServerSocialGroup struct {
 	Enabled         bool     `json:"enabled"`
 	CommandsEnabled bool     `json:"commandsEnabled"`
 	AllowedCommands []string `json:"allowedCommands"`
-}
-
-// GroupActivation is a durable receipt; no message body or credential is kept.
-type GroupActivation struct {
-	Key   string
-	State string
 }

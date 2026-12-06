@@ -99,7 +99,7 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 聊天转发仍可使用 `sync-rules` 记录关联 Minecraft 服务器与社交群；服务器的命令功能、允许命令及会话开关则由服务器群组关联独立管理。配置中的 `adapterId` 是适配器记录 ID，`groupId` 是适配器对应的群 ID。
 
 1. 创建并启动可用的社交适配器。
-2. 用 `GET /api/v1/social/groups?adapterId=<adapter-id>` 发现或读取群/频道；随后通过 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}` 设置 `linked:true`、`enabled:true`。每服务器的 `commandsEnabled` 与 `allowedCommands` 也在该关联上保存；聊天同步不要求启用命令。
+2. 用 `GET /api/v1/social/groups?adapterId=<adapter-id>` 发现或读取群/频道；随后通过 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}` 设置 `linked:true`、`enabled:true`。每服务器的 `commandsEnabled` 与 `allowedCommands` 也在该关联上保存；聊天同步不要求启用命令。适配器侧目录只用于发现，不再保存启用或命令开关，也没有对话级别的写接口。
 3. 创建启用的 `sync-rules` 记录：
 
 ```sh
@@ -119,7 +119,7 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 | `mcFormat` | Minecraft 消息转出模板，支持 `{server}`、`{player}`、`{content}` |
 | `socialFormat` | 社交消息转入模板，支持 `{group}`、`{sender}`、`{content}` |
 
-命令类 Minecraft 聊天事件若标记 `use_command: true`，不会转发到社交平台。双向转发会抑制短时间内的自身回声；社交事件 ID 的去重状态在当前进程内保留，最长 10 分钟。转发依赖对应 Bridge 在线、同步规则启用以及社交群已启用；相关配置 CRUD 成功不等于消息已由真实 Minecraft 插件收发。
+命令类 Minecraft 聊天事件若标记 `use_command: true`，不会转发到社交平台。双向转发会抑制短时间内的自身回声；社交事件 ID 的去重状态在当前进程内保留，最长 10 分钟。转发依赖对应 Bridge 在线、同步规则启用以及该服务器的会话关联已启用；相关配置 CRUD 成功不等于消息已由真实 Minecraft 插件收发。
 
 ## 5. Bridge v2 WebSocket 握手
 
@@ -385,8 +385,7 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `POST /api/v1/adapter/{id}/start`、`stop`、`restart`、`test` | 适配器运行控制与连通测试 |
 | `GET /api/v1/adapter/{id}/status`、`capabilities`、`groups` | 适配器状态、能力和群列表 |
 | `POST /api/v1/adapter/{id}/send` | 发社交消息，body 字段 `messageType`、`peerId`、`message`，可选 `messageId` |
-| `GET /api/v1/social/groups?adapterId={id}` | 发现并列出已观测群/频道 |
-| `PUT /api/v1/social/groups/{id}/{peerType}/{peerId}` | 修改会话启用和命令范围 |
+| `GET /api/v1/social/groups?adapterId={id}` | 发现并列出已观测群/频道；仅含适配器侧的发现与会话基本资料，不含启用或命令开关 |
 | `GET /api/v1/bridge/status`、`GET /api/v1/bridge/{id}/status`、`POST /api/v1/bridge/{id}/send` | Bridge 状态及测试广播 |
 | `GET /api/v1/servers/{serverId}/bridge` | Bridge 聚合快照；契约、缓存与子块降级见 [API Bridge 快照](API_BRIDGE_SNAPSHOT.md) |
 | `POST /api/v1/servers/{serverId}/console` | 以控制台身份执行一条服务器指令，返回插件回执文本 |
