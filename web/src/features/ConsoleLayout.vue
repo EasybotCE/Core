@@ -2,7 +2,7 @@
 import { useQuery } from '@tanstack/vue-query'
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { useRoute, useRouter, RouterLink, RouterView } from 'vue-router'
-import { Activity, Blocks, ChevronRight, CircleDot, LayoutDashboard, LogOut, Monitor, Moon, RadioTower, Sun } from '@lucide/vue'
+import { Activity, Blocks, ChevronRight, CircleDot, ExternalLink, GitBranch, LayoutDashboard, LogOut, Monitor, Moon, RadioTower, Sun } from '@lucide/vue'
 import { useAuthStore } from '../app/auth'
 import { useAction } from '../shared/ui/feedback'
 import { useColorMode } from '../shared/ui/colorMode'
@@ -83,6 +83,7 @@ async function logout() {
         </div>
         <RouterLink to="/logs" class="nav-link nav-bottom"><Activity :size="17" />运行日志</RouterLink>
       </nav>
+      <a class="rail-repo" href="https://github.com/EasybotCE/Core" target="_blank" rel="noopener noreferrer" title="https://github.com/EasybotCE/Core" aria-label="在 GitHub 打开 EasybotCE/Core 仓库"><GitBranch :size="16" aria-hidden="true" /><span>github.com/EasybotCE/Core</span><ExternalLink :size="13" aria-hidden="true" /></a>
       <div class="rail-foot"><span>管理控制台</span><button type="button" :title="logoutAction.pending.value ? '正在退出…' : '退出登录'" aria-label="退出登录" :disabled="logoutAction.pending.value" :aria-busy="logoutAction.pending.value" @click="logout"><LogOut :size="16" /></button></div>
     </aside>
     <main id="main-content" class="workspace" tabindex="-1">

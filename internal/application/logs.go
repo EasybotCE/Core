@@ -124,7 +124,16 @@ func (s *Logs) List(ctx context.Context, filter model.LogFilter) (LogPage, error
 	return LogPage{Items: items, Total: total, Limit: filter.Limit, Offset: filter.Offset}, nil
 }
 
+// matchesLog 与持久层筛选保持一致：内存缓冲的条目同样必须按服务器/适配器过滤，
+// 否则首屏会把 EasyBot 主程序的事件混进单台服务器的控制台。
 func matchesLog(item model.LogEntry, filter model.LogFilter) bool {
+	if filter.ServerID != "" && !strings.Contains(item.Message, `"server_id"="`+filter.ServerID+`"`) {
+		return false
+	}
+	if filter.AdapterID != "" && !strings.Contains(item.Message, `"adapter_id"="`+filter.AdapterID+`"`) &&
+		!strings.Contains(item.Message, `"adapter"="`+filter.AdapterID+`"`) {
+		return false
+	}
 	return (filter.Level == "" || item.Level == filter.Level) &&
 		(filter.Component == "" || item.Source == filter.Component) &&
 		(filter.RequestID == "" || item.RequestID == filter.RequestID) &&
