@@ -317,9 +317,9 @@ input[type="checkbox"][role="switch"]:disabled { cursor: not-allowed; opacity: .
 .nav-server-list { min-height: 0; overflow: hidden }
 .server-manage { color: var(--accent-live); font-size: var(--text-caption); margin-top: var(--space-1) }
 .nav-bottom { margin-top: auto }
-/* 侧栏底部的 GitHub 仓库地址：图标 + 地址，窄栏内省略号截断。 */
+/* 侧栏底部的 GitHub 仓库地址：图标 + 完整地址，窄栏内换行而不是截断。 */
 .rail-repo { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); padding: 9px 10px; border-radius: var(--radius-control); color: var(--text-secondary); font-size: var(--text-caption) }
-.rail-repo span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono) }
+.rail-repo span { flex: 1; min-width: 0; font-family: var(--font-mono); line-height: 1.35; overflow-wrap: anywhere }
 .rail-repo svg { flex: none; }
 .rail-repo:hover { color: var(--text-primary); background: var(--surface-hover) }
 .rail-repo:hover svg:last-child { color: var(--accent-live) }
