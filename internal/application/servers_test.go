@@ -88,7 +88,7 @@ func TestServerTokenCreateAndUpdate(t *testing.T) {
 	repo := newRecordRepositoryFake()
 	service := NewRecords(repo)
 	ctx := context.Background()
-	for _, detail := range []string{"", "{}", "null", `{"port":25565}`, `{"Token":"already"}`, `{"serverToken":"compat"}`} {
+	for _, detail := range []string{"", "{}", "null", `{"port":25565}`} {
 		item, err := service.Create(ctx, Record{Kind: "servers", Name: "MC", Detail: detail})
 		if err != nil {
 			t.Fatal(err)
@@ -101,10 +101,7 @@ func TestServerTokenCreateAndUpdate(t *testing.T) {
 		if token == "" {
 			t.Fatalf("token missing for %q", detail)
 		}
-		if (token == "already" || token == "compat") && stored != detail {
-			t.Fatalf("compatible token changed: %s", stored)
-		}
-		if token != "already" && token != "compat" && len(token) != 48 {
+		if len(token) != 48 {
 			t.Fatalf("generated token length = %d", len(token))
 		}
 		if _, err := service.Update(ctx, Record{ID: item.ID, Kind: "servers", Name: "MC2", Detail: `{"motd":"hello"}`}); err != nil {

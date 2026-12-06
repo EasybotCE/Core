@@ -74,9 +74,6 @@ type ServerToken struct {
 	Token    string `json:"token"`
 }
 
-// serverTokenKeys 覆盖历史写法；令牌属于单台服务器，公开响应一律移除这些字段。
-var serverTokenKeys = []string{"token", "Token", "serverToken"}
-
 // Token 读取服务器当前令牌。历史记录缺少令牌时就地补齐并持久化，
 // 保证每台服务器都有独立令牌可查看。查看动作只记录服务器名称，不记录令牌内容。
 func (s *Servers) Token(ctx context.Context, id string) (ServerToken, error) {
@@ -106,6 +103,7 @@ func (s *Servers) Token(ctx context.Context, id string) (ServerToken, error) {
 }
 
 // RedactServerToken 移除服务器详情中的令牌字段；公开 API 只通过令牌端点返回令牌。
+// 按名称归一化匹配，任何大小写变体都不会被回显。
 func RedactServerToken(detail string) (string, error) {
 	values := make(map[string]json.RawMessage)
 	if strings.TrimSpace(detail) != "" {
@@ -113,8 +111,10 @@ func RedactServerToken(detail string) (string, error) {
 			return detail, err
 		}
 	}
-	for _, key := range serverTokenKeys {
-		delete(values, key)
+	for key := range values {
+		if isServerTokenKey(key) {
+			delete(values, key)
+		}
 	}
 	if len(values) == 0 {
 		return "{}", nil
@@ -161,6 +161,10 @@ func newServerToken() (string, error) {
 	return hex.EncodeToString(value), nil
 }
 
+func isServerTokenKey(key string) bool {
+	return strings.EqualFold(key, "token") || strings.EqualFold(key, "serverToken")
+}
+
 func setServerToken(detail, token string) (string, error) {
 	values := make(map[string]json.RawMessage)
 	if strings.TrimSpace(detail) != "" {
@@ -183,20 +187,15 @@ func setServerToken(detail, token string) (string, error) {
 	return string(result), nil
 }
 
+// serverToken 读取规范字段 token。
 func serverToken(detail string) string {
 	var values map[string]json.RawMessage
 	if json.Unmarshal([]byte(detail), &values) != nil {
 		return ""
 	}
-	for _, key := range []string{"token", "Token", "serverToken"} {
-		raw, ok := values[key]
-		if !ok {
-			continue
-		}
-		var value string
-		if json.Unmarshal(raw, &value) == nil && value != "" {
-			return value
-		}
+	var value string
+	if json.Unmarshal(values["token"], &value) == nil {
+		return value
 	}
 	return ""
 }

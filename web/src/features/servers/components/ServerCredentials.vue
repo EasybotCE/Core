@@ -37,14 +37,11 @@ const tokenVisible = shallowRef(false)
 const tokenNotice = shallowRef('')
 // 令牌来源：轮换得到的新令牌，或显式查看当前服务器的既有令牌。
 const tokenSource = shallowRef<'rotate' | 'view' | ''>('')
-let tokenTimer: ReturnType<typeof setTimeout> | undefined
 let secretEpoch = 0
 let active = true
 
 function clearToken(message = '') {
   secretEpoch++
-  clearTimeout(tokenTimer)
-  tokenTimer = undefined
   token.value = ''
   tokenVisible.value = false
   tokenSource.value = ''
@@ -68,8 +65,7 @@ async function loadToken() {
   }
   token.value = result.value.token
   tokenSource.value = 'view'
-  tokenNotice.value = '这是当前服务器的接入令牌，默认隐藏。仅在本页内存保留 60 秒，复制成功或隐藏后立即清除。'
-  tokenTimer = setTimeout(() => clearToken('令牌已到期并清除；需要时请重新查看。'), 60_000)
+  tokenNotice.value = '这是当前服务器的接入令牌，默认隐藏；复制成功或隐藏后立即清除。'
 }
 async function rotateToken() {
   if (rotate.pending.value) return
@@ -91,8 +87,7 @@ async function rotateToken() {
   }
   token.value = result.value.token
   tokenSource.value = 'rotate'
-  tokenNotice.value = '新令牌已生成，默认隐藏。仅在本页内存保留 60 秒，复制成功或隐藏后立即清除。'
-  tokenTimer = setTimeout(() => clearToken('新令牌已到期并清除，请使用已写入插件的令牌；如未保存，可重新轮换。'), 60_000)
+  tokenNotice.value = '新令牌已生成，默认隐藏；复制成功或隐藏后立即清除。'
 }
 async function copyToken() {
   if (!token.value || copy.pending.value) return
