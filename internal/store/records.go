@@ -108,7 +108,6 @@ func (s *Store) Delete(ctx context.Context, kind, id string) error {
 			`DELETE FROM server_social_groups WHERE adapter_id=?`,
 			`DELETE FROM social_groups WHERE adapter_id=?`,
 			`DELETE FROM social_inbox WHERE adapter_id=?`,
-			`DELETE FROM social_group_activations WHERE adapter_id=?`,
 		}
 		if kind == "servers" {
 			// Audit records retain their server ID after its configuration is gone.

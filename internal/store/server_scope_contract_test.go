@@ -75,7 +75,7 @@ func newScopeContractFixture(t *testing.T, db *Store) *scopeContractFixture {
 			}
 		}
 		for _, adapter := range f.adapters {
-			for _, table := range []string{"server_social_groups", "social_groups", "social_inbox", "social_group_activations"} {
+			for _, table := range []string{"server_social_groups", "social_groups", "social_inbox"} {
 				if _, err := db.db.ExecContext(ctx, db.query(`DELETE FROM `+table+` WHERE adapter_id=?`), adapter.ID); err != nil {
 					t.Errorf("cleanup %s: %v", table, err)
 				}
@@ -202,12 +202,9 @@ func assertCommandReferencesContract(t *testing.T, f *scopeContractFixture) {
 	if err := f.db.Delete(f.ctx, "commands", f.commands[0].ID); !errors.As(err, &dependency) || dependency.Name != "当前服务器的群" || dependency.ID != f.adapters[0].ID+"/group/named" {
 		t.Fatalf("referenced command did not preserve dependency conflict: dependency=%+v err=%v", dependency, err)
 	}
-	// Old global settings and invalid references in another server must not own
-	// this command. Keep both to prove only the server-owned allowlist blocks it.
+	// A foreign server's allowlist must not own this command. Keep the invalid
+	// reference to prove only the server-owned allowlist blocks deletion.
 	raw, _ := json.Marshal([]string{f.commands[0].ID})
-	if _, err := f.db.db.ExecContext(f.ctx, f.db.query(`UPDATE social_groups SET allowed_commands=? WHERE adapter_id=? AND peer_type='group' AND peer_id='named'`), string(raw), f.adapters[0].ID); err != nil {
-		t.Fatal(err)
-	}
 	foreign := f.link(1, "group", "named", false)
 	if err := f.db.SetServerSocialGroup(f.ctx, f.servers[1].ID, foreign); err != nil {
 		t.Fatal(err)
@@ -320,9 +317,6 @@ func assertAdapterDeletionContract(t *testing.T, f *scopeContractFixture) {
 		if err := f.db.EnqueueSocial(f.ctx, f.adapters[adapter].ID, types.Event{ID: uuid.NewString(), Type: "message", MessageType: "group", PeerID: "adapter-cleanup", SenderID: "sender", Content: "message"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.db.ActivateSocialGroup(f.ctx, f.adapters[adapter].ID, "activation", "sender", uuid.NewString()); err != nil {
-			t.Fatal(err)
-		}
 		for server := 0; server < 2; server++ {
 			link := f.link(server, "group", "adapter-cleanup", server == 0)
 			link.AdapterID = f.adapters[adapter].ID
@@ -338,7 +332,7 @@ func assertAdapterDeletionContract(t *testing.T, f *scopeContractFixture) {
 	if err := f.db.Delete(f.ctx, "adapters", f.adapters[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"server_social_groups", "social_groups", "social_inbox", "social_group_activations"} {
+	for _, table := range []string{"server_social_groups", "social_groups", "social_inbox"} {
 		f.count(t, `SELECT COUNT(*) FROM `+table+` WHERE adapter_id=?`, 0, f.adapters[0].ID)
 	}
 	if _, err := f.db.Get(f.ctx, "adapters", f.adapters[0].ID); !errors.Is(err, sql.ErrNoRows) {
@@ -347,7 +341,7 @@ func assertAdapterDeletionContract(t *testing.T, f *scopeContractFixture) {
 	for _, tc := range []struct {
 		table string
 		count int
-	}{{"server_social_groups", 2}, {"social_groups", 2}, {"social_inbox", 1}, {"social_group_activations", 1}} {
+	}{{"server_social_groups", 2}, {"social_groups", 1}, {"social_inbox", 1}} {
 		f.count(t, `SELECT COUNT(*) FROM `+tc.table+` WHERE adapter_id=?`, tc.count, f.adapters[1].ID)
 	}
 	for _, table := range []string{"player_bindings", "server_binding_settings", "binding_audit", "command_executions"} {

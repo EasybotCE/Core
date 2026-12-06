@@ -60,7 +60,7 @@ func newTestStack(t *testing.T) (*store.Store, *Manager, *Router, *captureSocial
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SaveSocialGroup(ctx, model.SocialGroup{AdapterID: adapter.ID, PeerType: "group", PeerID: "999", Name: "测试群", Enabled: true}); err != nil {
+	if err := db.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: adapter.ID, PeerType: "group", PeerID: "999", Name: "测试群"}); err != nil {
 		t.Fatal(err)
 	}
 	server, err := db.Save(ctx, store.Record{Kind: "servers", Name: "生存服", Detail: `{"token":"` + testToken + `","port":25565}`, Enabled: true})

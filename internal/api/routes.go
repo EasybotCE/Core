@@ -66,7 +66,6 @@ func (s *server) registerAdapterRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("POST /callbacks/qq/{id}", s.adapterManager.Webhook)
 	}
 	mux.HandleFunc("GET /api/v1/social/groups", s.socialGroups)
-	mux.HandleFunc("PUT /api/v1/social/groups/{id}/{peerType}/{peerId}", s.saveSocialGroup)
 	mux.HandleFunc("PUT /api/v1/adapter/{id}/enabled", s.adapterEnabled)
 	mux.HandleFunc("DELETE /api/v1/adapter/{id}", s.deleteAdapter)
 	mux.HandleFunc("GET /api/v1/adapter/types", s.adapterTypes)

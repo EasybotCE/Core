@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-func TestSocialPreferencesRequireSessionAndPreserveOnDiscoveryFailure(t *testing.T) {
+func TestSocialDirectoryIsDiscoveryOnly(t *testing.T) {
 	db, err := store.Open(filepath.Join(t.TempDir(), "api.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -39,26 +39,19 @@ func TestSocialPreferencesRequireSessionAndPreserveOnDiscoveryFailure(t *testing
 		handler.ServeHTTP(w, r)
 		return w
 	}
+	// Conversation-level preferences are gone; discovery remains readable and is
+	// the source the console links into each server.
 	path := "/api/v1/social/groups/" + adapter.ID + "/group/g"
-	if w := request("PUT", path, `{"enabled":true}`, false); w.Code != 401 {
-		t.Fatal(w.Code)
-	}
-	if w := request("PUT", path, `{"enabled":true,"commandsEnabled":true}`, true); w.Code != 200 {
-		t.Fatal("command switch rejected")
-	}
-	if w := request("PUT", path, `{"enabled":true}`, true); w.Code != 200 {
-		t.Fatalf("save %d %s", w.Code, w.Body)
+	if w := request("PUT", path, `{"enabled":true,"commandsEnabled":true}`, true); w.Code != 404 {
+		t.Fatalf("legacy conversation preference route still exists: %d %s", w.Code, w.Body)
 	}
 	w := request("GET", "/api/v1/social/groups?adapterId="+adapter.ID, "", true)
 	var result struct {
 		Items []model.SocialGroup `json:"items"`
 		Error string              `json:"discoveryError"`
 	}
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Items) != 1 || !result.Items[0].Enabled || result.Error == "" {
-		t.Fatalf("saved directory lost on unavailable runtime: %s", w.Body)
-	}
-	if w := request("PUT", "/api/v1/social/groups/"+adapter.ID+"/group/unknown", `{"enabled":true}`, true); w.Code != 404 {
-		t.Fatal("manual undiscovered group accepted")
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Items) != 1 || result.Items[0].Name != "群" || result.Items[0].PeerType != "group" || result.Error == "" {
+		t.Fatalf("saved discovery lost on unavailable runtime: %s", w.Body)
 	}
 	if w := request("PUT", "/api/v1/adapter/"+adapter.ID+"/enabled", `{"enabled":false}`, true); w.Code != 200 {
 		t.Fatal(w.Body)

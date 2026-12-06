@@ -93,7 +93,7 @@ func Open(dsn string) (*Store, error) {
 
 // SchemaVersion 是当前迁移的最高版本号。新增迁移时同步递增，
 // 测试统一引用该常量，避免每次迁移都要手工改断言。
-const SchemaVersion = 16
+const SchemaVersion = 17
 
 func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -367,8 +367,16 @@ func (s *Store) migrate(ctx context.Context) error {
 				return err
 			}
 		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE social_groups SET activation_blocked=TRUE WHERE enabled=FALSE`); err != nil {
+		// A resumed upgrade may run after 17 already dropped the legacy columns, so
+		// only backfill while the conversation-level switch still exists.
+		hasEnabled, err := s.socialColumn(ctx, "enabled")
+		if err != nil {
 			return err
+		}
+		if hasEnabled {
+			if _, err := s.db.ExecContext(ctx, `UPDATE social_groups SET activation_blocked=TRUE WHERE enabled=FALSE`); err != nil {
+				return err
+			}
 		}
 		if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS social_group_activations (
             event_key VARCHAR(64) PRIMARY KEY, adapter_id VARCHAR(36) NOT NULL,
@@ -446,6 +454,11 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	if version < 16 {
 		if err := s.migrateServerConversationScope(ctx); err != nil {
+			return err
+		}
+	}
+	if version < 17 {
+		if err := s.migrateSocialDiscoveryScope(ctx); err != nil {
 			return err
 		}
 	}

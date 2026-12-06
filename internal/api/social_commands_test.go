@@ -68,6 +68,7 @@ func TestWebhookToPersistentCommandReplyAndAdminSimulation(t *testing.T) {
 	if err = db.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: adapter.ID, PeerType: "group", PeerID: "g", Name: "g"}); err != nil {
 		t.Fatal(err)
 	}
+	// A discovered conversation stays inert until a server links and enables it.
 	if err = db.SetServerSocialGroup(ctx, server.ID, model.ServerSocialGroup{AdapterID: adapter.ID, PeerType: "group", PeerID: "g", Linked: true, Enabled: false, CommandsEnabled: false}); err != nil {
 		t.Fatal(err)
 	}
@@ -107,64 +108,25 @@ func TestWebhookToPersistentCommandReplyAndAdminSimulation(t *testing.T) {
 		return w
 	}
 	callback := "/callbacks/qq/" + adapter.ID
-	event := `{"op":0,"t":"GROUP_AT_MESSAGE_CREATE","d":{"id":"m1","content":"/hi","group_openid":"g","author":{"member_openid":"u"}}}`
-	if w := request(callback, event, false); w.Code != 200 {
+	// The link exists but is disabled: the message is authenticated, stored for
+	// discovery and never executed or answered.
+	disabled := `{"op":0,"t":"GROUP_MESSAGE_CREATE","d":{"id":"m0","content":"<@896A8B072B0CBB44EDB4DA5F0EDCF6B6> /hi","group_openid":"g","author":{"member_openid":"u"}}}`
+	if w := request(callback, disabled, false); w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
-	}
-	// Unknown group is observed, not executed.
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		g, err := db.SocialGroup(ctx, adapter.ID, "group", "g")
-		if err == nil {
-			if g.Enabled {
-				t.Fatal("unknown group enabled")
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("group not observed")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	activation := `{"op":0,"t":"GROUP_MESSAGE_CREATE","d":{"id":"activate","content":"<@896A8B072B0CBB44EDB4DA5F0EDCF6B6> 启用","group_openid":"g","author":{"id":"u"}}}`
-	for _, rejected := range []string{
-		`{"op":0,"t":"GROUP_MESSAGE_CREATE","d":{"id":"plain-activate","content":"启用","group_openid":"g","author":{"id":"u"}}}`,
-		`{"op":0,"t":"GROUP_MESSAGE_CREATE","d":{"id":"other-activate","content":"<@anotherMember> 启用","group_openid":"g","author":{"id":"u"}}}`,
-	} {
-		if w := request(callback, rejected, false); w.Code != 200 {
-			t.Fatal(w.Code, w.Body)
-		}
 	}
 	select {
 	case message := <-sent:
-		t.Fatal("unverified mention caused reply", message)
+		t.Fatal("disabled association replied", message)
 	case <-time.After(300 * time.Millisecond):
 	}
-	if g, err := db.SocialGroup(ctx, adapter.ID, "group", "g"); err != nil || g.Enabled {
-		t.Fatal("unverified mention enabled group", g, err)
+	if g, err := db.SocialGroup(ctx, adapter.ID, "group", "g"); err != nil || g.Name != "g" {
+		t.Fatal("conversation discovery lost", g, err)
 	}
-	if w := request(callback, activation, false); w.Code != 200 {
-		t.Fatal(w.Code, w.Body)
-	}
-	select {
-	case message := <-sent:
-		if message["msg_id"] != "activate" || message["content"] != "已在本群启用机器人及群命令。" {
-			t.Fatal(message)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("activation confirmation not received")
-	}
-	g, err := db.SocialGroup(ctx, adapter.ID, "group", "g")
-	if err != nil || !g.Enabled || !g.CommandsEnabled {
-		t.Fatalf("activation not persisted: %+v %v", g, err)
-	}
+	// Enabling on the server is the only way to turn the conversation on.
 	if err = db.SetServerSocialGroup(ctx, server.ID, model.ServerSocialGroup{AdapterID: adapter.ID, PeerType: "group", PeerID: "g", Linked: true, Enabled: true, CommandsEnabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if w := request(callback, activation, false); w.Code != 200 {
-		t.Fatal(w.Code, w.Body)
-	}
-	event = `{"op":0,"t":"GROUP_MESSAGE_CREATE","d":{"id":"m2","content":"<@896A8B072B0CBB44EDB4DA5F0EDCF6B6> /hi","group_openid":"g","author":{"member_openid":"u"}}}`
+	event := `{"op":0,"t":"GROUP_MESSAGE_CREATE","d":{"id":"m2","content":"<@896A8B072B0CBB44EDB4DA5F0EDCF6B6> /hi","group_openid":"g","author":{"member_openid":"u"}}}`
 	if w := request(callback, event, false); w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
 	}
@@ -193,7 +155,7 @@ func TestWebhookToPersistentCommandReplyAndAdminSimulation(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 	rows, err := db.CommandAudits(ctx)
-	if err != nil || len(rows) != 1 || rows[0].State != "accepted" {
+	if err != nil || len(rows) != 1 || rows[0].State != "accepted" || rows[0].ServerID != server.ID {
 		t.Fatal(rows, err)
 	}
 	// Private/C2C and channel commands have explicit server scope and use their own platform endpoints.

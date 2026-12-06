@@ -3,12 +3,12 @@ package events
 import (
 	"context"
 	"database/sql"
-	"easybot/internal/adapter/types"
-	"easybot/internal/model"
 	"errors"
-	"strings"
 	"sync"
 	"time"
+
+	"easybot/internal/adapter/types"
+	"easybot/internal/model"
 )
 
 type SocialPolicy interface {
@@ -16,8 +16,11 @@ type SocialPolicy interface {
 	ObserveSocialGroup(context.Context, model.SocialGroup) error
 }
 
-// SocialPipeline admits messages before any business consumer. Replay keys
-// include adapter, conversation and sender, and are bounded in time and size.
+// SocialPipeline admits messages before any business consumer. A group or
+// channel message is admitted only when the conversation is linked to an
+// enabled server; the adapter side records discovery and never toggles features
+// on its own. Replay keys include adapter, conversation and sender, and are
+// bounded in time and size.
 type SocialPipeline struct {
 	policy SocialPolicy
 	mu     sync.Mutex
@@ -28,6 +31,7 @@ type SocialPipeline struct {
 func NewSocialPipeline(policy SocialPolicy) *SocialPipeline {
 	return &SocialPipeline{policy: policy, seen: map[string]time.Time{}, now: time.Now}
 }
+
 func (p *SocialPipeline) Admit(ctx context.Context, adapterID string, e types.Event) (bool, error) {
 	if e.Type == "notice" && e.Platform == "qqbot" && e.MessageType == "group" && e.PeerID != "" && p.policy != nil {
 		return false, p.policy.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: adapterID, PeerType: "group", PeerID: e.PeerID, Name: e.PeerID})
@@ -38,31 +42,23 @@ func (p *SocialPipeline) Admit(ctx context.Context, adapterID string, e types.Ev
 	if e.MessageType != "group" && e.MessageType != "channel" && e.MessageType != "private" {
 		return false, nil
 	}
-	linked, serverEnabled := false, false
-	if scoped, ok := p.policy.(interface {
-		ServerConversationPolicy(context.Context, string, string, string) (bool, bool, error)
-	}); ok && e.MessageType != "private" {
-		var err error
-		linked, serverEnabled, err = scoped.ServerConversationPolicy(ctx, adapterID, e.MessageType, e.PeerID)
+	if e.MessageType != "private" && p.policy != nil {
+		scoped, ok := p.policy.(interface {
+			ServerConversationPolicy(context.Context, string, string, string) (bool, bool, error)
+		})
+		if !ok {
+			return false, errors.New("server conversation policy unavailable")
+		}
+		linked, serverEnabled, err := scoped.ServerConversationPolicy(ctx, adapterID, e.MessageType, e.PeerID)
 		if err != nil {
 			return false, err
 		}
-	}
-	if p.policy != nil && e.MessageType != "private" && !isGroupActivation(e) && !linked {
-		g, err := p.policy.SocialGroup(ctx, adapterID, e.MessageType, e.PeerID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, p.policy.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: adapterID, PeerType: e.MessageType, PeerID: e.PeerID, Name: e.PeerID})
+		if !linked {
+			return false, p.observe(ctx, adapterID, e)
 		}
-		if err != nil {
-			return false, err
-		}
-		enabled := g.Enabled
-		if !enabled {
+		if !serverEnabled {
 			return false, nil
 		}
-	}
-	if linked && !serverEnabled && !isGroupActivation(e) {
-		return false, nil
 	}
 	id := e.ID
 	if id == "" {
@@ -97,81 +93,14 @@ func (p *SocialPipeline) Admit(ctx context.Context, adapterID string, e types.Ev
 	return true, nil
 }
 
-func isGroupActivation(e types.Event) bool {
-	return e.Type == "message" && e.Platform == "qqbot" && (e.SubType == "GROUP_AT_MESSAGE_CREATE" || e.SubType == "GROUP_MESSAGE_CREATE") &&
-		e.MessageType == "group" && e.Mentioned && !e.IsBot && e.SenderID != "" && e.PeerID != "" &&
-		(e.SelfID == "" || e.SenderID != e.SelfID) && strings.TrimSpace(e.Content) == "启用" && (e.MessageID != "" || e.ID != "")
-}
-
-func (h *Service) activateGroup(id string, e types.Event) error {
-	policy, ok := h.socialPipeline.policy.(interface {
-		ActivateSocialGroup(context.Context, string, string, string, string) (model.GroupActivation, error)
-		FinishGroupActivation(context.Context, string, string) error
-	})
-	if !ok {
-		return errors.New("群启用存储不可用")
+// observe records a newly discovered conversation so the console can link it to
+// a server later. Discovered conversations carry no enablement state.
+func (p *SocialPipeline) observe(ctx context.Context, adapterID string, e types.Event) error {
+	_, err := p.policy.SocialGroup(ctx, adapterID, e.MessageType, e.PeerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p.policy.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: adapterID, PeerType: e.MessageType, PeerID: e.PeerID, Name: e.PeerID})
 	}
-	reference := e.MessageID
-	if reference == "" {
-		reference = e.ID
-	}
-	a, err := policy.ActivateSocialGroup(h.ctx, id, e.PeerID, e.SenderID, reference)
-	if err != nil {
-		return err
-	}
-	if a.State == "duplicate" {
-		return nil
-	}
-	message := "已在本群启用机器人及群命令。"
-	if a.State == "blocked" {
-		message = "本群已被管理台停用，请由管理台重新启用。"
-	}
-	if a.State == "already_enabled" {
-		message = "本群机器人已启用，现有命令开关和范围保持不变。"
-	}
-	h.adapterLogger.Info("群启用指令已处理", "adapter", id, "group", e.PeerID, "result", a.State)
-	ctx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
-	defer cancel()
-	replyState := "failed"
-	sender, ok := h.sender.(interface {
-		SendReply(context.Context, string, string, string, string, string) (string, error)
-	})
-	if !ok {
-		err = errors.New("群启用回复通道不可用")
-	} else {
-		for attempt := 0; attempt < 3; attempt++ {
-			_, err = sender.SendReply(ctx, id, "group", e.PeerID, message, reference)
-			if err == nil {
-				replyState = "accepted"
-				break
-			}
-			var apiErr *types.APIError
-			if !errors.As(err, &apiErr) || apiErr.Code == "adapter_network_error" {
-				replyState = "unconfirmed"
-				break
-			}
-			if !apiErr.Retryable || (apiErr.Code != "adapter_rate_limited" && apiErr.Code != "adapter_offline") || attempt == 2 {
-				break
-			}
-			timer := time.NewTimer(time.Second)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				replyState = "unconfirmed"
-				attempt = 2
-			case <-timer.C:
-			}
-		}
-	}
-	if err != nil {
-		h.adapterLogger.Warn("群启用确认未成功，已保存的群状态不会重放", "adapter", id, "group", e.PeerID, "error", err)
-	}
-	// Sending may have reached QQ even if its result is unknown. The durable
-	// receipt is already committed; never ask the inbox to replay the action.
-	if err := policy.FinishGroupActivation(h.ctx, a.Key, replyState); err != nil {
-		h.adapterLogger.Error("群启用回复结果保存失败，保留已有去重凭据", "adapter", id, "error", err)
-	}
-	return nil
+	return err
 }
 
 // SetSocialPipeline is called during startup before producers are started.

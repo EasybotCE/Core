@@ -80,7 +80,7 @@ func fixture(t *testing.T) (*store.Store, *application.Commands, *replySender, m
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.SaveSocialGroup(ctx, model.SocialGroup{AdapterID: a.ID, PeerType: "group", PeerID: "g", Name: "群", Enabled: true, CommandsEnabled: true}); err != nil {
+	if err = db.ObserveSocialGroup(ctx, model.SocialGroup{AdapterID: a.ID, PeerType: "group", PeerID: "g", Name: "群"}); err != nil {
 		t.Fatal(err)
 	}
 	server, err := db.Save(ctx, model.Record{Kind: "servers", Name: "test server", Detail: `{}`, Enabled: true})

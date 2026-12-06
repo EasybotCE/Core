@@ -74,7 +74,7 @@ func (h *Service) OnSocialEvent(id string, event onebot11.Event) {
 }
 func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 	event.AdapterID, event.ServerID = id, ""
-	h.adapterLogger.Debug("处理社交事件", "adapter", id, "event", event.SubType, "peerType", event.MessageType, "group", event.PeerID, "activation", isGroupActivation(event))
+	h.adapterLogger.Debug("处理社交事件", "adapter", id, "event", event.SubType, "peerType", event.MessageType, "group", event.PeerID)
 	if h.socialPipeline != nil {
 		admitted, err := h.socialPipeline.Admit(h.ctx, id, event)
 		if err != nil {
@@ -82,15 +82,7 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 			return err
 		}
 		if !admitted {
-			h.adapterLogger.Debug("社交事件未准入（群未启用、自身消息或重复事件）", "adapter", id, "group", event.PeerID)
-			return nil
-		}
-		if isGroupActivation(event) {
-			if err := h.activateGroup(id, event); err != nil {
-				h.socialPipeline.Forget(id, event)
-				h.adapterLogger.Warn("群启用处理失败", "adapter", id, "error", err)
-				return err
-			}
+			h.adapterLogger.Debug("社交事件未准入（会话未关联启用服务器、自身消息或重复事件）", "adapter", id, "group", event.PeerID)
 			return nil
 		}
 	}
