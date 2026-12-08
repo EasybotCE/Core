@@ -11,6 +11,7 @@ func (s *server) registerRoutes(mux *http.ServeMux) {
 	s.registerLogRoutes(mux)
 	s.registerBridgeRoutes(mux)
 	s.registerBindingRoutes(mux)
+	s.registerExtensionRoutes(mux)
 }
 
 func (s *server) registerSystemRoutes(mux *http.ServeMux) {

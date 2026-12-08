@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,11 +12,64 @@ import (
 	"easybot/internal/application"
 	"easybot/internal/bridge"
 	"easybot/internal/config"
+	"easybot/internal/plugin"
+	"easybot/internal/rendering"
 	"easybot/internal/runtime"
 	"easybot/internal/store"
+	"easybot/internal/template"
+	"io"
 )
 
+// TemplateManager and PluginManager are intentionally narrow API boundary interfaces.
+// Implementations own validation, persistence, and runtime behavior; handlers only delegate.
+type TemplateManager interface {
+	List(context.Context) ([]template.Installed, error)
+	Get(context.Context, string) (template.Installed, error)
+	InstallDirectory(context.Context, string) (template.Installed, error)
+	InstallZIP(context.Context, io.ReaderAt, int64) (template.Installed, error)
+	Delete(context.Context, string) error
+	Reload(context.Context, string) (template.Installed, error)
+	ListBindings(context.Context, string) ([]template.Binding, error)
+	SetBinding(context.Context, template.Binding) (template.Binding, error)
+	RemoveBinding(context.Context, string, string) error
+	Render(context.Context, rendering.Renderer, string, string, string, rendering.RenderContext) (rendering.RenderResult, error)
+}
+
+type TemplateRenderer interface {
+	Probe(context.Context) rendering.RuntimeStatus
+	Render(context.Context, rendering.RenderRequest) (rendering.RenderResult, error)
+}
+
+type PluginManager interface {
+	List(context.Context) ([]plugin.Installation, error)
+	Get(context.Context, string) (plugin.Installation, error)
+	Install(context.Context, plugin.Source) (plugin.Installation, error)
+	Enable(context.Context, string) error
+	Disable(context.Context, string) error
+	Reload(context.Context, string) error
+	Remove(context.Context, string) error
+}
+
+type ManagedResource struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Version     string `json:"version,omitempty"`
+	Author      string `json:"author,omitempty"`
+	Description string `json:"description,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Enabled     bool   `json:"enabled,omitempty"`
+}
+
+type ManagerOptions struct {
+	Templates TemplateManager
+	Renderer  TemplateRenderer
+	Plugins   PluginManager
+}
+
 type server struct {
+	templates       TemplateManager
+	renderer        TemplateRenderer
+	plugins         PluginManager
 	socialService   *application.SocialGroups
 	adapterService  *application.Adapters
 	recordService   *application.Records
@@ -59,7 +113,11 @@ func NewForListenerWithRuntimes(db *store.Store, logger *slog.Logger, logs *runt
 }
 
 func NewForListenerWithBridge(db *store.Store, logger *slog.Logger, logs *runtime.Logs, adapters *onebot11.Manager, bridges *bridge.Manager, address, password, userID string, listener application.BridgeListener, writers ...*runtime.AsyncLogWriter) http.Handler {
-	s := &server{store: db, bindings: application.NewBindings(db), logger: logger, logs: logs, adapterManager: adapters, bridgeManager: bridges}
+	return NewForListenerWithManagers(db, logger, logs, adapters, bridges, address, password, userID, listener, ManagerOptions{}, writers...)
+}
+
+func NewForListenerWithManagers(db *store.Store, logger *slog.Logger, logs *runtime.Logs, adapters *onebot11.Manager, bridges *bridge.Manager, address, password, userID string, listener application.BridgeListener, managers ManagerOptions, writers ...*runtime.AsyncLogWriter) http.Handler {
+	s := &server{templates: managers.Templates, renderer: managers.Renderer, plugins: managers.Plugins, store: db, bindings: application.NewBindings(db), logger: logger, logs: logs, adapterManager: adapters, bridgeManager: bridges}
 	var adapterRuntime application.AdapterRuntime
 	if adapters != nil {
 		adapterRuntime = adapters

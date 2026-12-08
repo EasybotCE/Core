@@ -17,12 +17,23 @@ export type ServerToken = { serverId: string; token: string }
 export type ConsoleCommandResult = { serverId: string; command: string; output: string }
 export type Group = { adapterId: string; peerType: string; peerId: string; name: string; linked: boolean; enabled: boolean; commandsEnabled: boolean; allowedCommands?: string[]; serverIds?: string[] }
 export type AdapterType = { type: string; name?: string; description?: string }
+export type ManagedResource = { id: string; name: string; version?: string; author?: string; description?: string; status?: string; enabled?: boolean }
+export type TemplateBinding = { serverId: string; templateId: string; enabled: boolean; settings?: Record<string, unknown> }
 export const api = {
  bridgeSnapshot: (id: string, refresh = false) => request<BridgeSnapshot>(`/api/v1/servers/${encodeURIComponent(id)}/bridge${refresh ? '?refresh=1' : ''}`),
   session: () => request<Session>('/api/v1/auth/session'),
   login: (password: string) => request<{ authenticated: boolean }>('/api/v1/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
   logout: () => request<void>('/api/v1/auth/logout', { method: 'POST' }),
   dashboard: () => request<{ counts: Record<string, number>; recent: import('../../models').LogEntry[]; uptime: string }>('/api/v1/dashboard/data'),
+  templates: () => request<ManagedResource[]>('/api/v1/templates'),
+  importTemplate: (file: File) => { const body = new FormData(); body.append('file', file); return request<ManagedResource>('/api/v1/templates/import', { method: 'POST', body }) },
+  templateRuntime: () => request<{ available: boolean; executable?: string; error?: string }>('/api/v1/templates/runtime'),
+  serverTemplates: (id: string) => request<TemplateBinding[]>(`/api/v1/servers/${encodeURIComponent(id)}/templates`),
+  saveServerTemplate: (serverId: string, templateId: string, payload: { enabled: boolean; settings?: Record<string, unknown> }) => request<TemplateBinding>(`/api/v1/servers/${encodeURIComponent(serverId)}/templates/${encodeURIComponent(templateId)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteServerTemplate: (serverId: string, templateId: string) => request<void>(`/api/v1/servers/${encodeURIComponent(serverId)}/templates/${encodeURIComponent(templateId)}`, { method: 'DELETE' }),
+  plugins: () => request<ManagedResource[]>('/api/v1/plugins'),
+  importPlugin: (file: File) => { const body = new FormData(); body.append('file', file); return request<ManagedResource>('/api/v1/plugins/import', { method: 'POST', body }) },
+  pluginAction: (id: string, action: 'enable' | 'disable' | 'reload') => request<{ id: string; action: string; accepted: boolean }>(`/api/v1/plugins/${encodeURIComponent(id)}/${action}`, { method: 'POST' }),
   adapters: () => request<import('../../models').Entry[]>('/api/v1/adapter/list'),
   adapterTypes: () => request<AdapterType[]>('/api/v1/adapter/types'),
   adapterStatus: (id: string) => request<import('../../models').AdapterStatus>(`/api/v1/adapter/${encodeURIComponent(id)}/status`),

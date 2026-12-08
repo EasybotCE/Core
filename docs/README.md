@@ -18,6 +18,7 @@
 | [PLAN.md](PLAN.md) | 历史规划 | 初始重建规划基线，不代表当前承诺或实现状态 |
 | [REMAINING_PLAN.md](REMAINING_PLAN.md) | 历史规划 | 后续产品策划和已执行工作包背景，不代表当前实现状态 |
 | [DEVELOP_REVIEW_FIXES.md](DEVELOP_REVIEW_FIXES.md) | 历史记录 | 指定基线版本的代码审查修复对照 |
+| [ASSET_RUNTIME.md](ASSET_RUNTIME.md) | 当前契约 | 图片模板和脚本插件清单、兼容等级与运行验证边界 |
 
 ## 架构决策
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -16,8 +17,11 @@ import (
 	"easybot/internal/application/events"
 	"easybot/internal/bridge"
 	"easybot/internal/config"
+	"easybot/internal/plugin"
+	"easybot/internal/rendering"
 	"easybot/internal/runtime"
 	"easybot/internal/store"
+	"easybot/internal/template"
 	"easybot/internal/webui"
 )
 
@@ -124,11 +128,30 @@ func Run() (code int) {
 		<-maintenanceDone
 	}()
 	bridgeLogger := logs.New("bridge")
+	assetDir := filepath.Join(filepath.Dir(settings.Path), "appdata")
+	templateRepo, err := template.NewFileRepository(filepath.Join(assetDir, "templates.json"))
+	if err != nil {
+		logger.Error("模板注册表初始化失败", "error", err)
+		return 1
+	}
+	templateService := template.NewService(filepath.Join(assetDir, "templates"), templateRepo)
+	renderer := rendering.NewChromiumRenderer(rendering.ChromiumConfig{})
+	defer renderer.Close()
+	pluginRepo := &plugin.FileRepository{Path: filepath.Join(assetDir, "plugins.json")}
+	pluginManager, err := plugin.NewManager(filepath.Join(assetDir, "plugins"), pluginRepo, plugin.NewGojaRuntime(2*time.Second, nil), nil)
+	if err != nil {
+		logger.Error("插件管理器初始化失败", "error", err)
+		return 1
+	}
+	if err := pluginManager.StartEnabled(ctx); err != nil {
+		logger.Error("插件恢复启动失败", "error", err)
+	}
 	handlers := events.New(ctx, db, application.NewBindings(db), logs.New("adapter"), bridgeLogger)
 	handlers.SetSocialPipeline(events.NewSocialPipeline(db), nil)
 	adapters := onebot11.NewManager(ctx, db, handlers.OnSocialEvent)
 	adapters.SetLogger(logs.New("adapter"))
 	commands := application.NewCommands(db, adapters, logs.New("commands"))
+	commands.SetImageExecutor(application.NewTemplateCommandExecutor(templateService, renderer, application.NewAdapters(db, adapters, logs.New("adapter"))))
 	handlers.SetSocialProcessor(func(e onebot11.Event) error { return commands.Handle(ctx, e) })
 	adapters.SetProcessor(handlers.ProcessSocialEvent)
 	bridges := bridge.NewManager(db, bridgeLogger, handlers.BridgeCallbacks())
@@ -139,7 +162,7 @@ func Run() (code int) {
 	} else if count := adapters.RuntimeCount(); count > 0 {
 		logger.Info(fmt.Sprintf("已初始化 %d 个适配器实例", count))
 	}
-	apiHandler := api.NewForListenerWithBridge(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, application.NewBridgeListener(bridgeListener.Addr().String(), settings.BridgeCertificate != ""), writer)
+	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, application.NewBridgeListener(bridgeListener.Addr().String(), settings.BridgeCertificate != ""), api.ManagerOptions{Templates: templateService, Renderer: renderer, Plugins: pluginManager}, writer)
 	server := &http.Server{
 		Addr:              address,
 		Handler:           webui.New(apiHandler),

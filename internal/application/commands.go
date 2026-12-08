@@ -18,23 +18,29 @@ import (
 	"time"
 )
 
+type CommandAction struct {
+	Type       string `json:"type"`
+	TemplateID string `json:"templateId,omitempty"`
+	ItemKey    string `json:"itemKey,omitempty"`
+}
 type TextCommand struct {
-	Keyword      string   `json:"keyword"`
-	Aliases      []string `json:"aliases"`
-	Prefix       string   `json:"prefix"`
-	Match        string   `json:"match"`
-	Reply        string   `json:"reply"`
-	Permission   string   `json:"permission"`
-	IdentityID   string   `json:"identityId"`
-	AdapterIDs   []string `json:"adapterIds"`
-	PeerTypes    []string `json:"peerTypes"`
-	PeerIDs      []string `json:"peerIds"`
-	UserIDs      []string `json:"userIds"`
-	MinArgs      int      `json:"minArgs"`
-	MaxArgs      int      `json:"maxArgs"`
-	UserCooldown int      `json:"userCooldown"`
-	PeerCooldown int      `json:"peerCooldown"`
-	PerMinute    int      `json:"perMinute"`
+	Action       *CommandAction `json:"action,omitempty"`
+	Keyword      string         `json:"keyword"`
+	Aliases      []string       `json:"aliases"`
+	Prefix       string         `json:"prefix"`
+	Match        string         `json:"match"`
+	Reply        string         `json:"reply"`
+	Permission   string         `json:"permission"`
+	IdentityID   string         `json:"identityId"`
+	AdapterIDs   []string       `json:"adapterIds"`
+	PeerTypes    []string       `json:"peerTypes"`
+	PeerIDs      []string       `json:"peerIds"`
+	UserIDs      []string       `json:"userIds"`
+	MinArgs      int            `json:"minArgs"`
+	MaxArgs      int            `json:"maxArgs"`
+	UserCooldown int            `json:"userCooldown"`
+	PeerCooldown int            `json:"peerCooldown"`
+	PerMinute    int            `json:"perMinute"`
 }
 type CommandMember struct {
 	AdapterID string `json:"adapterId"`
@@ -77,9 +83,14 @@ type ScopedCommandRepository interface {
 type CommandSender interface {
 	SendReply(context.Context, string, string, string, string, string) (string, error)
 }
+type ImageTemplateExecutor interface {
+	RenderCommandImage(context.Context, types.Event, string, string) ([]byte, error)
+	SendCommandImage(context.Context, types.Event, []byte) error
+}
 type Commands struct {
 	repository CommandRepository
 	sender     CommandSender
+	images     ImageTemplateExecutor
 	logger     *slog.Logger
 	mu         sync.Mutex
 	cooldown   map[string]time.Time
@@ -91,6 +102,8 @@ type Commands struct {
 func NewCommands(repo CommandRepository, sender CommandSender, logger *slog.Logger) *Commands {
 	return &Commands{repository: repo, sender: sender, logger: logger, cooldown: map[string]time.Time{}, windows: map[string][]time.Time{}, slots: make(chan struct{}, 4), now: time.Now}
 }
+
+func (s *Commands) SetImageExecutor(executor ImageTemplateExecutor) { s.images = executor }
 func ValidateCommandRecord(item Record) error {
 	bad := func(message string) error { return &ValidationError{Message: message} }
 	if item.Kind == "command-identities" {
@@ -117,6 +130,9 @@ func ValidateCommandRecord(item Record) error {
 	var c TextCommand
 	if json.Unmarshal([]byte(item.Detail), &c) != nil {
 		return bad("命令配置必须为 JSON")
+	}
+	if c.Action != nil && (c.Action.Type != "text" && c.Action.Type != "image-template" || c.Action.Type == "image-template" && (c.Action.TemplateID == "" || c.Action.ItemKey == "")) {
+		return bad("命令动作必须为文本或选择有效的图片模板和子模板")
 	}
 	if c.Keyword == "" || len(c.Keyword) > 256 || len(c.Prefix) > 32 || len(c.Aliases) > 32 || len(c.Reply) == 0 || len(c.Reply) > 4000 {
 		return bad("关键词、别名或回复长度无效（回复最多 4000 字节）")
@@ -476,7 +492,15 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 			select {
 			case s.slots <- struct{}{}:
 				sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				if s.sender == nil {
+				if c.Action != nil && c.Action.Type == "image-template" {
+					if s.images == nil {
+						err = fmt.Errorf("template renderer unavailable")
+					} else if png, renderErr := s.images.RenderCommandImage(sendCtx, e, c.Action.TemplateID, c.Action.ItemKey); renderErr != nil {
+						err = fmt.Errorf("template render: %w", renderErr)
+					} else {
+						err = s.images.SendCommandImage(sendCtx, e, png)
+					}
+				} else if s.sender == nil {
 					err = fmt.Errorf("sender unavailable")
 				} else {
 					err = s.sendReply(sendCtx, e, d.Reply)
@@ -485,9 +509,15 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 				<-s.slots
 				audit.State = "accepted"
 				audit.Reason = "platform_accepted"
+				if c.Action != nil && c.Action.Type == "image-template" {
+					audit.Reason = "image_delivered"
+				}
 				if err != nil {
 					audit.State = "failed"
 					audit.Reason = "send_failed_or_unconfirmed"
+					if c.Action != nil && c.Action.Type == "image-template" {
+						audit.Reason = "image_delivery_failed"
+					}
 					if apiErr, ok := err.(*types.APIError); ok {
 						audit.Reason = apiErr.Code
 					}
