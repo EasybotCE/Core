@@ -55,6 +55,11 @@ func (r *ChromiumRenderer) acquire(ctx context.Context) error {
 	}
 }
 func (r *ChromiumRenderer) release() { <-r.sem }
+func initializeBrowser(allocator context.Context) error {
+	browser, cancel := chromedp.NewContext(allocator)
+	defer cancel()
+	return chromedp.Run(browser)
+}
 func (r *ChromiumRenderer) allocator() (context.Context, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -70,9 +75,16 @@ func (r *ChromiumRenderer) allocator() (context.Context, error) {
 	}
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	opts = append(opts, chromedp.ExecPath(path), chromedp.Flag("disable-gpu", true), chromedp.Flag("disable-extensions", true))
-	ctx, cancel := chromedp.NewExecAllocator(context.Background(), opts...)
-	r.allocCtx, r.cancelAlloc = ctx, cancel
-	return ctx, nil
+	allocator, cancel := chromedp.NewExecAllocator(context.Background(), opts...)
+	browser, cancelBrowser := chromedp.NewContext(allocator)
+	if err := chromedp.Run(browser); err != nil {
+		cancelBrowser()
+		cancel()
+		return nil, fmt.Errorf("start Chromium browser: %w", err)
+	}
+	r.allocCtx = browser
+	r.cancelAlloc = func() { cancelBrowser(); cancel() }
+	return browser, nil
 }
 func (r *ChromiumRenderer) Close() {
 	r.mu.Lock()
@@ -97,7 +109,7 @@ func (r *ChromiumRenderer) Render(parent context.Context, req RenderRequest) (Re
 		return RenderResult{}, err
 	}
 	defer r.release()
-	alloc, err := r.allocator()
+	browser, err := r.allocator()
 	if err != nil {
 		return RenderResult{}, err
 	}
@@ -105,7 +117,7 @@ func (r *ChromiumRenderer) Render(parent context.Context, req RenderRequest) (Re
 	if timeout <= 0 {
 		timeout = r.cfg.DefaultTimeout
 	}
-	page, cancelPage := chromedp.NewContext(alloc, chromedp.WithNewBrowserContext())
+	page, cancelPage := chromedp.NewContext(browser, chromedp.WithNewBrowserContext())
 	defer cancelPage()
 	ctx, cancel := context.WithTimeout(page, timeout)
 	defer cancel()
@@ -294,9 +306,16 @@ func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 	opts = append(opts, chromedp.ExecPath(path), chromedp.Flag("disable-gpu", true))
 	alloc, cancelAlloc := chromedp.NewExecAllocator(probeCtx, opts...)
 	defer cancelAlloc()
-	page, cancelPage := chromedp.NewContext(alloc, chromedp.WithNewBrowserContext())
+	page, cancelPage := chromedp.NewContext(alloc)
 	defer cancelPage()
 	if err := chromedp.Run(page, chromedp.Navigate("about:blank")); err != nil {
+		st.Error = err.Error()
+		r.setStatus(st)
+		return st
+	}
+	isolated, cancelIsolated := chromedp.NewContext(page, chromedp.WithNewBrowserContext())
+	defer cancelIsolated()
+	if err := chromedp.Run(isolated, chromedp.Navigate("about:blank")); err != nil {
 		st.Error = err.Error()
 		r.setStatus(st)
 		return st
