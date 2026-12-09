@@ -65,9 +65,12 @@ func (b *EventBus) SubscribeScoped(pluginID, serverID, event string, priority in
 }
 func (b *EventBus) Unsubscribe(id uint64) { b.mu.Lock(); delete(b.subs, id); b.mu.Unlock() }
 func (b *EventBus) UnsubscribePlugin(pluginID string) {
+	b.UnsubscribePluginServer(pluginID, "")
+}
+func (b *EventBus) UnsubscribePluginServer(pluginID, serverID string) {
 	b.mu.Lock()
 	for id, s := range b.subs {
-		if s.PluginID == pluginID {
+		if s.PluginID == pluginID && (serverID == "" || s.ServerID == serverID) {
 			delete(b.subs, id)
 		}
 	}
@@ -99,10 +102,16 @@ func (b *EventBus) Publish(ctx context.Context, e EventEnvelope) (PublishResult,
 		if s.Event != e.Type {
 			continue
 		}
+		if e.ServerID == "" && s.ServerID != "" {
+			continue
+		}
 		if s.ServerID != "" && s.ServerID != e.ServerID {
 			continue
 		}
-		if e.ServerID != "" && auth != nil && !auth(s.PluginID, e.ServerID) {
+		if s.ServerID != "" && (auth == nil || !auth(s.PluginID, s.ServerID)) {
+			continue
+		}
+		if e.ServerID != "" && (auth == nil || !auth(s.PluginID, e.ServerID)) {
 			continue
 		}
 		list = append(list, s)

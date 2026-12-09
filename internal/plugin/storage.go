@@ -8,8 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"easybot/internal/model"
 )
 
 type Status string
@@ -132,6 +135,39 @@ type HTTPAPI interface {
 	Do(context.Context, string, string, []byte) (int, []byte, error)
 }
 type HostFactory func(pluginID, serverID string, permissions []string) Host
+type ServerRepository interface {
+	Get(context.Context, string, string) (model.Record, error)
+}
+
+func pluginRunKey(pluginID, serverID string) string { return pluginID + "\x00" + serverID }
+
+func (m *Manager) validateServerBinding(ctx context.Context, serverID, pluginID string) error {
+	if serverID == "" {
+		return errors.New("server id is required")
+	}
+	if m.servers == nil {
+		return errors.New("server repository is unavailable")
+	}
+	if _, err := m.servers.Get(ctx, "servers", serverID); err != nil {
+		return fmt.Errorf("server does not exist: %w", err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.state.Installations[pluginID]; !ok {
+		return os.ErrNotExist
+	}
+	return nil
+}
+
+func (m *Manager) authorized(pluginID, serverID string) bool {
+	if serverID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	binding, ok := m.state.Bindings[bindingKey(serverID, pluginID)]
+	return ok && binding.Enabled && m.running[pluginRunKey(pluginID, serverID)] != nil
+}
 
 type SourceInstaller interface {
 	Install(context.Context, Source) (Installation, error)
@@ -141,6 +177,7 @@ type Manager struct {
 	repo    Repository
 	runtime Runtime
 	host    HostFactory
+	servers ServerRepository
 	limits  InstallLimits
 	mu      sync.Mutex
 	state   State
@@ -149,7 +186,7 @@ type Manager struct {
 	ui      *UIRegistry
 }
 
-func NewManager(root string, repo Repository, runtime Runtime, host HostFactory) (*Manager, error) {
+func NewManager(root string, repo Repository, runtime Runtime, host HostFactory, servers ...ServerRepository) (*Manager, error) {
 	if root == "" || repo == nil {
 		return nil, errors.New("plugin root and repository are required")
 	}
@@ -160,7 +197,12 @@ func NewManager(root string, repo Repository, runtime Runtime, host HostFactory)
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{root: root, repo: repo, runtime: runtime, host: host, state: s, running: map[string]func(){}, events: NewEventBus(), ui: NewUIRegistry()}, nil
+	manager := &Manager{root: root, repo: repo, runtime: runtime, host: host, state: s, running: map[string]func(){}, events: NewEventBus(), ui: NewUIRegistry()}
+	if len(servers) > 0 {
+		manager.servers = servers[0]
+	}
+	manager.events.SetAuthorizer(manager.authorized)
+	return manager, nil
 }
 func (m *Manager) Events() *EventBus { return m.events }
 func (m *Manager) UI() *UIRegistry   { return m.ui }
@@ -251,27 +293,56 @@ func (m *Manager) GetByID(id string) (Installation, error) {
 func (m *Manager) Enable(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.enableLocked(ctx, id, map[string]bool{}, map[string]bool{})
+	ins, ok := m.state.Installations[id]
+	if !ok {
+		return os.ErrNotExist
+	}
+	// Global enablement only marks the resource available. Executable runtimes
+	// are always started through an explicitly enabled server binding.
+	ins.Status = StatusEnabled
+	ins.Error = ""
+	ins.UpdatedAt = time.Now().UTC()
+	m.state.Installations[id] = ins
+	return m.persist(ctx)
+}
+
+func (m *Manager) EnableForServer(ctx context.Context, serverID, id string) error {
+	if err := m.validateServerBinding(ctx, serverID, id); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	binding, ok := m.state.Bindings[bindingKey(serverID, id)]
+	if !ok || !binding.Enabled {
+		return errors.New("plugin is not enabled for this server")
+	}
+	return m.enableLocked(ctx, id, serverID, map[string]bool{}, map[string]bool{})
 }
 
 func (m *Manager) StartEnabled(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ids := make([]string, 0, len(m.state.Installations))
-	for id, installation := range m.state.Installations {
-		if installation.Status == StatusEnabled {
-			ids = append(ids, id)
+	var enabled []Binding
+	for _, binding := range m.state.Bindings {
+		if binding.Enabled {
+			enabled = append(enabled, binding)
 		}
 	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		if err := m.enableLocked(ctx, id, map[string]bool{}, map[string]bool{}); err != nil {
-			return err
+	sort.Slice(enabled, func(i, j int) bool {
+		if enabled[i].PluginID == enabled[j].PluginID {
+			return enabled[i].ServerID < enabled[j].ServerID
+		}
+		return enabled[i].PluginID < enabled[j].PluginID
+	})
+	var failures []error
+	for _, binding := range enabled {
+		if err := m.enableLocked(ctx, binding.PluginID, binding.ServerID, map[string]bool{}, map[string]bool{}); err != nil {
+			failures = append(failures, fmt.Errorf("plugin %s on server %s: %w", binding.PluginID, binding.ServerID, err))
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
-func (m *Manager) enableLocked(ctx context.Context, id string, visiting map[string]bool, started map[string]bool) error {
+func (m *Manager) enableLocked(ctx context.Context, id, serverID string, visiting map[string]bool, started map[string]bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -279,7 +350,8 @@ func (m *Manager) enableLocked(ctx context.Context, id string, visiting map[stri
 	if !ok {
 		return fmt.Errorf("plugin %s is not installed", id)
 	}
-	if m.running[id] != nil {
+	runKey := pluginRunKey(id, serverID)
+	if m.running[runKey] != nil {
 		return nil
 	}
 	if visiting[id] {
@@ -297,7 +369,7 @@ func (m *Manager) enableLocked(ctx context.Context, id string, visiting map[stri
 		if dep.Version != "" && d.Manifest.Version != dep.Version {
 			return fmt.Errorf("dependency %s version mismatch", dep.ID)
 		}
-		if err := m.enableLocked(ctx, dep.ID, visiting, started); err != nil {
+		if err := m.enableLocked(ctx, dep.ID, serverID, visiting, started); err != nil {
 			for startedID := range started {
 				if stop := m.running[startedID]; stop != nil {
 					stop()
@@ -318,9 +390,10 @@ func (m *Manager) enableLocked(ctx context.Context, id string, visiting map[stri
 	}
 	var host Host
 	if m.host != nil {
-		host = m.host(id, "", ins.Manifest.Permissions)
+		host = m.host(id, serverID, ins.Manifest.Permissions)
 	}
 	host.PluginID = id
+	host.ServerID = serverID
 	host.Permissions = permissionSet(ins.Manifest.Permissions)
 	host.UI = m.ui
 	host.Events = m.events
@@ -333,8 +406,8 @@ func (m *Manager) enableLocked(ctx context.Context, id string, visiting map[stri
 		_ = m.persist(ctx)
 		return err
 	}
-	m.running[id] = stop
-	started[id] = true
+	m.running[runKey] = stop
+	started[runKey] = true
 	ins.Status = StatusEnabled
 	ins.Error = ""
 	ins.UpdatedAt = time.Now().UTC()
@@ -344,22 +417,49 @@ func (m *Manager) enableLocked(ctx context.Context, id string, visiting map[stri
 func (m *Manager) Disable(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.disableLocked(ctx, id)
+	return m.disableLocked(ctx, id, "")
 }
-func (m *Manager) disableLocked(ctx context.Context, id string) error {
-	if stop := m.running[id]; stop != nil {
-		stop()
-		delete(m.running, id)
+func (m *Manager) DisableForServer(ctx context.Context, serverID, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.state.Bindings[bindingKey(serverID, id)]; !ok {
+		return os.ErrNotExist
 	}
-	m.events.UnsubscribePlugin(id)
-	m.ui.UnregisterPlugin(id)
+	return m.disableLocked(ctx, id, serverID)
+}
+func (m *Manager) disableLocked(ctx context.Context, id, serverID string) error {
+	key := pluginRunKey(id, serverID)
+	if serverID == "" {
+		for runKey, stop := range m.running {
+			if strings.HasPrefix(runKey, id+"\x00") {
+				stop()
+				delete(m.running, runKey)
+			}
+		}
+		m.events.UnsubscribePlugin(id)
+		m.ui.UnregisterPlugin(id)
+	} else {
+		if stop := m.running[key]; stop != nil {
+			stop()
+			delete(m.running, key)
+		}
+		m.events.UnsubscribePluginServer(id, serverID)
+		m.ui.UnregisterPluginServer(id, serverID)
+	}
 	ins, ok := m.state.Installations[id]
 	if !ok {
 		return os.ErrNotExist
 	}
-	ins.Status = StatusDisabled
-	ins.UpdatedAt = time.Now().UTC()
-	m.state.Installations[id] = ins
+	if serverID != "" {
+		binding := m.state.Bindings[bindingKey(serverID, id)]
+		binding.Enabled = false
+		binding.UpdatedAt = time.Now().UTC()
+		m.state.Bindings[bindingKey(serverID, id)] = binding
+	} else {
+		ins.Status = StatusDisabled
+		ins.UpdatedAt = time.Now().UTC()
+		m.state.Installations[id] = ins
+	}
 	return m.persist(ctx)
 }
 func (m *Manager) Reload(ctx context.Context, id string) error {
@@ -368,13 +468,25 @@ func (m *Manager) Reload(ctx context.Context, id string) error {
 	if _, ok := m.state.Installations[id]; !ok {
 		return os.ErrNotExist
 	}
-	if stop := m.running[id]; stop != nil {
-		stop()
-		delete(m.running, id)
+	return m.reloadLocked(ctx, id, "")
+}
+func (m *Manager) ReloadForServer(ctx context.Context, serverID, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.state.Bindings[bindingKey(serverID, id)]; !ok {
+		return os.ErrNotExist
 	}
-	m.events.UnsubscribePlugin(id)
-	m.ui.UnregisterPlugin(id)
-	return m.enableLocked(ctx, id, map[string]bool{}, map[string]bool{})
+	return m.reloadLocked(ctx, id, serverID)
+}
+func (m *Manager) reloadLocked(ctx context.Context, id, serverID string) error {
+	key := pluginRunKey(id, serverID)
+	if stop := m.running[key]; stop != nil {
+		stop()
+		delete(m.running, key)
+	}
+	m.events.UnsubscribePluginServer(id, serverID)
+	m.ui.UnregisterPluginServer(id, serverID)
+	return m.enableLocked(ctx, id, serverID, map[string]bool{}, map[string]bool{})
 }
 func (m *Manager) Remove(ctx context.Context, id string) error {
 	m.mu.Lock()
@@ -387,9 +499,11 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 			return fmt.Errorf("plugin is bound to server %s", b.ServerID)
 		}
 	}
-	if stop := m.running[id]; stop != nil {
-		stop()
-		delete(m.running, id)
+	for key, stop := range m.running {
+		if strings.HasPrefix(key, id+"\x00") || key == pluginRunKey(id, "") {
+			stop()
+			delete(m.running, key)
+		}
 	}
 	m.events.UnsubscribePlugin(id)
 	m.ui.UnregisterPlugin(id)
@@ -403,6 +517,11 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 func (m *Manager) Bind(ctx context.Context, serverID, pluginID string, req BindingRequest) (Binding, error) {
 	if serverID == "" {
 		return Binding{}, errors.New("server id is required")
+	}
+	if m.servers != nil {
+		if _, err := m.servers.Get(ctx, "servers", serverID); err != nil {
+			return Binding{}, fmt.Errorf("server does not exist: %w", err)
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -463,6 +582,19 @@ func (m *Manager) Unbind(ctx context.Context, serverID, pluginID string) error {
 	defer m.mu.Unlock()
 	delete(m.state.Bindings, bindingKey(serverID, pluginID))
 	return m.persist(ctx)
+}
+func (m *Manager) PageRegistry() *UIRegistry { return m.ui }
+func (m *Manager) AuthorizePage(pluginID, pageID, serverID string) bool {
+	if serverID == "" {
+		return false
+	}
+	if !m.authorized(pluginID, serverID) {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	page, err := m.ui.Get(pluginID, pageID)
+	return err == nil && (page.ServerID == "" || page.ServerID == serverID)
 }
 func (m *Manager) persist(ctx context.Context) error { return m.repo.Save(ctx, m.state) }
 func permissionSet(in []string) map[string]bool {

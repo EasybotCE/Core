@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -17,7 +18,6 @@ import (
 	"easybot/internal/runtime"
 	"easybot/internal/store"
 	"easybot/internal/template"
-	"io"
 )
 
 // TemplateManager and PluginManager are intentionally narrow API boundary interfaces.
@@ -49,6 +49,17 @@ type PluginManager interface {
 	Reload(context.Context, string) error
 	Remove(context.Context, string) error
 }
+type ScopedPluginManager interface {
+	PluginManager
+	Bind(context.Context, string, string, plugin.BindingRequest) (plugin.Binding, error)
+	ListBindings(context.Context, string) ([]plugin.Binding, error)
+	Unbind(context.Context, string, string) error
+	EnableForServer(context.Context, string, string) error
+	DisableForServer(context.Context, string, string) error
+	ReloadForServer(context.Context, string, string) error
+	PageRegistry() *plugin.UIRegistry
+	AuthorizePage(string, string, string) bool
+}
 
 type ManagedResource struct {
 	ID          string `json:"id"`
@@ -70,6 +81,7 @@ type server struct {
 	templates       TemplateManager
 	renderer        TemplateRenderer
 	plugins         PluginManager
+	pluginLogSource func(string) []map[string]any
 	socialService   *application.SocialGroups
 	adapterService  *application.Adapters
 	recordService   *application.Records

@@ -138,7 +138,7 @@ func Run() (code int) {
 	renderer := rendering.NewChromiumRenderer(rendering.ChromiumConfig{})
 	defer renderer.Close()
 	pluginRepo := &plugin.FileRepository{Path: filepath.Join(assetDir, "plugins.json")}
-	pluginManager, err := plugin.NewManager(filepath.Join(assetDir, "plugins"), pluginRepo, plugin.NewGojaRuntime(2*time.Second, nil), nil)
+	pluginManager, err := plugin.NewManager(filepath.Join(assetDir, "plugins"), pluginRepo, plugin.NewGojaRuntime(2*time.Second, plugin.SlogAdapter{Logger: logs.New("plugin")}), nil, db)
 	if err != nil {
 		logger.Error("插件管理器初始化失败", "error", err)
 		return 1

@@ -19,9 +19,11 @@ import (
 )
 
 type CommandAction struct {
-	Type       string `json:"type"`
-	TemplateID string `json:"templateId,omitempty"`
-	ItemKey    string `json:"itemKey,omitempty"`
+	Type              string `json:"type"`
+	TemplateID        string `json:"templateId,omitempty"`
+	ItemKey           string `json:"itemKey,omitempty"`
+	TextFallback      string `json:"textFallback,omitempty"`
+	FallbackOnFailure bool   `json:"fallbackOnFailure,omitempty"`
 }
 type TextCommand struct {
 	Action       *CommandAction `json:"action,omitempty"`
@@ -131,10 +133,21 @@ func ValidateCommandRecord(item Record) error {
 	if json.Unmarshal([]byte(item.Detail), &c) != nil {
 		return bad("命令配置必须为 JSON")
 	}
-	if c.Action != nil && (c.Action.Type != "text" && c.Action.Type != "image-template" || c.Action.Type == "image-template" && (c.Action.TemplateID == "" || c.Action.ItemKey == "")) {
-		return bad("命令动作必须为文本或选择有效的图片模板和子模板")
+	if c.Action != nil {
+		if c.Action.Type != "text" && c.Action.Type != "image-template" {
+			return bad("命令动作类型无效")
+		}
+		if c.Action.Type == "image-template" {
+			if c.Action.TemplateID == "" || c.Action.ItemKey == "" {
+				return bad("图片命令必须选择模板和子模板")
+			}
+			if c.Action.FallbackOnFailure && (strings.TrimSpace(c.Action.TextFallback) == "" || len(c.Action.TextFallback) > 4000) {
+				return bad("启用图片失败降级时，文本回退内容必须为 1–4000 字节")
+			}
+		}
 	}
-	if c.Keyword == "" || len(c.Keyword) > 256 || len(c.Prefix) > 32 || len(c.Aliases) > 32 || len(c.Reply) == 0 || len(c.Reply) > 4000 {
+	replyRequired := c.Action == nil || c.Action.Type == "text"
+	if c.Keyword == "" || len(c.Keyword) > 256 || len(c.Prefix) > 32 || len(c.Aliases) > 32 || (replyRequired && len(c.Reply) == 0) || len(c.Reply) > 4000 {
 		return bad("关键词、别名或回复长度无效（回复最多 4000 字节）")
 	}
 	if c.Match != "exact" && c.Match != "regex" {
@@ -492,13 +505,25 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 			select {
 			case s.slots <- struct{}{}:
 				sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				imageFailure := ""
 				if c.Action != nil && c.Action.Type == "image-template" {
 					if s.images == nil {
 						err = fmt.Errorf("template renderer unavailable")
+						imageFailure = "template_renderer_unavailable"
 					} else if png, renderErr := s.images.RenderCommandImage(sendCtx, e, c.Action.TemplateID, c.Action.ItemKey); renderErr != nil {
 						err = fmt.Errorf("template render: %w", renderErr)
-					} else {
-						err = s.images.SendCommandImage(sendCtx, e, png)
+						imageFailure = "template_render_failed"
+					} else if sendErr := s.images.SendCommandImage(sendCtx, e, png); sendErr != nil {
+						err = fmt.Errorf("image delivery: %w", sendErr)
+						imageFailure = "image_delivery_failed"
+					}
+					if err != nil && c.Action.FallbackOnFailure && c.Action.TextFallback != "" && s.sender != nil {
+						fallbackErr := s.sendReply(sendCtx, e, c.Action.TextFallback)
+						if fallbackErr == nil {
+							err = nil
+						} else {
+							err = fmt.Errorf("%s; fallback: %w", err, fallbackErr)
+						}
 					}
 				} else if s.sender == nil {
 					err = fmt.Errorf("sender unavailable")
@@ -510,7 +535,11 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 				audit.State = "accepted"
 				audit.Reason = "platform_accepted"
 				if c.Action != nil && c.Action.Type == "image-template" {
-					audit.Reason = "image_delivered"
+					if err == nil && imageFailure == "" {
+						audit.Reason = "image_delivered"
+					} else if imageFailure != "" {
+						audit.Reason = imageFailure + "_fallback_sent"
+					}
 				}
 				if err != nil {
 					audit.State = "failed"

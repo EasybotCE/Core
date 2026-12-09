@@ -287,11 +287,17 @@ func extractZip(path, dst string, limits InstallLimits) error {
 		return errors.New("plugin has too many files")
 	}
 	var total int64
+	seen := make(map[string]string, len(r.File))
 	for _, f := range r.File {
 		name := filepath.Clean(filepath.FromSlash(f.Name))
-		if name == "." || name == ".." || filepath.IsAbs(name) || strings.HasPrefix(name, ".."+string(os.PathSeparator)) {
+		if name == "." || name == ".." || filepath.IsAbs(name) || strings.HasPrefix(name, ".."+string(os.PathSeparator)) || strings.Contains(f.Name, "\\") || filepath.VolumeName(name) != "" {
 			return fmt.Errorf("unsafe zip path %q", f.Name)
 		}
+		canonical := strings.ToLower(filepath.ToSlash(name))
+		if prior, exists := seen[canonical]; exists {
+			return fmt.Errorf("duplicate ZIP entry %q conflicts with %q", f.Name, prior)
+		}
+		seen[canonical] = f.Name
 		target, err := safeJoin(dst, name)
 		if err != nil {
 			return err

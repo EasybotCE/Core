@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -108,6 +109,7 @@ func LoadZIP(reader io.ReaderAt, size int64) (Loaded, error) {
 	out := Loaded{Files: map[string][]byte{}}
 	var total uint64
 	manifestFound := false
+	seenEntries := make(map[string]string, len(zr.File))
 	if len(zr.File) > MaxFiles {
 		return Loaded{}, fmt.Errorf("too many ZIP entries")
 	}
@@ -119,6 +121,11 @@ func LoadZIP(reader io.ReaderAt, size int64) (Loaded, error) {
 		if err := validateArchivePath(n); err != nil {
 			return Loaded{}, fmt.Errorf("ZIP entry %q: %w", f.Name, err)
 		}
+		canonical := strings.ToLower(path.Clean(n))
+		if prior, exists := seenEntries[canonical]; exists {
+			return Loaded{}, fmt.Errorf("duplicate ZIP entry %q conflicts with %q", n, prior)
+		}
+		seenEntries[canonical] = n
 		mode := f.Mode()
 		if mode&os.ModeSymlink != 0 || (!f.FileInfo().IsDir() && !mode.IsRegular()) {
 			return Loaded{}, fmt.Errorf("ZIP special file is not allowed: %s", f.Name)

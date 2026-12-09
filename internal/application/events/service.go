@@ -12,6 +12,7 @@ import (
 	"easybot/internal/adapter/onebot11"
 	"easybot/internal/bridge"
 	"easybot/internal/model"
+	"easybot/internal/plugin"
 )
 
 type AdapterRecords interface {
@@ -44,7 +45,11 @@ type Router interface {
 }
 
 // Service connects runtime callbacks to existing application use cases.
+type ExtensionEventPublisher interface {
+	Publish(context.Context, plugin.EventEnvelope) (plugin.PublishResult, error)
+}
 type Service struct {
+	extensions      ExtensionEventPublisher
 	socialProcessor func(onebot11.Event) error
 	socialPipeline  *SocialPipeline
 	socialConsumer  func(onebot11.Event)
@@ -69,6 +74,8 @@ func (h *Service) Connect(sender MessageSender, router Router) {
 	h.router = router
 }
 
+func (h *Service) SetExtensionPublisher(publisher ExtensionEventPublisher) { h.extensions = publisher }
+
 func (h *Service) OnSocialEvent(id string, event onebot11.Event) {
 	_ = h.ProcessSocialEvent(id, event)
 }
@@ -88,6 +95,20 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 	}
 	if h.handleBindingCommand(id, event) {
 		return nil
+	}
+	if h.extensions != nil && event.Type == "message" {
+		if scoped, ok := h.records.(interface {
+			ServerIDsForConversation(context.Context, string, string, string) ([]string, error)
+		}); ok {
+			serverIDs, scopeErr := scoped.ServerIDsForConversation(h.ctx, id, event.MessageType, event.PeerID)
+			if scopeErr == nil {
+				payload, _ := json.Marshal(event)
+				for _, serverID := range serverIDs {
+					envelope := plugin.EventEnvelope{ID: event.ID, Type: "adapter.message.received", ServerID: serverID, OccurredAt: event.OccurredAt, Source: id, Actor: event.SenderID, Payload: payload, RequestID: event.ID}
+					_, _ = h.extensions.Publish(h.ctx, envelope)
+				}
+			}
+		}
 	}
 	if h.socialProcessor != nil {
 		if err := h.socialProcessor(event); err != nil {

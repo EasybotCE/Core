@@ -21,6 +21,7 @@ type PageAction func(context.Context, ActionRequest) (any, error)
 type Page struct {
 	ID       string                `json:"id"`
 	PluginID string                `json:"pluginId"`
+	ServerID string                `json:"serverId,omitempty"`
 	Title    string                `json:"title"`
 	Menu     string                `json:"menu,omitempty"`
 	Schema   json.RawMessage       `json:"schema"`
@@ -69,6 +70,7 @@ func (r *UIRegistry) List(pluginID string) []Page {
 	})
 	return out
 }
+func (r *UIRegistry) Get(pluginID, pageID string) (Page, error) { return r.get(pluginID, pageID) }
 func (r *UIRegistry) Load(ctx context.Context, pluginID, pageID string, req PageRequest) (any, error) {
 	p, err := r.get(pluginID, pageID)
 	if err != nil {
@@ -99,10 +101,11 @@ func (r *UIRegistry) get(pluginID, pageID string) (Page, error) {
 	}
 	return p, nil
 }
-func (r *UIRegistry) UnregisterPlugin(pluginID string) {
+func (r *UIRegistry) UnregisterPlugin(pluginID string) { r.UnregisterPluginServer(pluginID, "") }
+func (r *UIRegistry) UnregisterPluginServer(pluginID, serverID string) {
 	r.mu.Lock()
 	for k, p := range r.pages {
-		if p.PluginID == pluginID {
+		if p.PluginID == pluginID && (serverID == "" || p.ServerID == serverID) {
 			delete(r.pages, k)
 		}
 	}

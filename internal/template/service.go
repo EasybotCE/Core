@@ -83,7 +83,13 @@ func (s *Service) Render(ctx context.Context, renderer rendering.Renderer, serve
 		return rendering.RenderResult{}, fmt.Errorf("template item %q not found", itemKey)
 	}
 	if item.NoServer {
-		if serverID != "" && renderContext.ServerID != "" && renderContext.ServerID != serverID {
+		// no_server opts out of binding requirements only; it never allows a
+		// caller to spoof or mix server identities. Either both are absent or both match.
+		if serverID == "" {
+			if renderContext.ServerID != "" {
+				return rendering.RenderResult{}, fmt.Errorf("render context server identity mismatch")
+			}
+		} else if renderContext.ServerID != serverID {
 			return rendering.RenderResult{}, fmt.Errorf("render context server identity mismatch")
 		}
 	} else {
@@ -184,10 +190,26 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.repo.Delete(ctx, id); err != nil {
+	item, err := s.repo.Get(ctx, id)
+	if err != nil {
 		return err
 	}
-	return os.RemoveAll(filepath.Join(s.root, id))
+	dest := filepath.Join(s.root, id)
+	trash := filepath.Join(s.root, ".delete-"+id+"-"+fmt.Sprint(time.Now().UnixNano()))
+	if err := os.Rename(dest, trash); err != nil {
+		return fmt.Errorf("stage template files for deletion: %w", err)
+	}
+	if err := s.repo.Delete(ctx, id); err != nil {
+		_ = os.Rename(trash, dest)
+		return err
+	}
+	if err := os.RemoveAll(trash); err != nil {
+		// Restore metadata and files if physical cleanup failed, keeping deletion atomic.
+		_ = s.repo.Save(ctx, item)
+		_ = os.Rename(trash, dest)
+		return fmt.Errorf("remove template files: %w", err)
+	}
+	return nil
 }
 func (s *Service) Reload(ctx context.Context, id string) (Installed, error) {
 	item, err := s.repo.Get(ctx, id)

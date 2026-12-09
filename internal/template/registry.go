@@ -110,6 +110,9 @@ func (r *FileRepository) List(_ context.Context) ([]Installed, error) {
 }
 func (r *FileRepository) Delete(_ context.Context, id string) error {
 	return r.mutate(func(d *registryData) error {
+		if _, ok := d.Templates[id]; !ok {
+			return os.ErrNotExist
+		}
 		delete(d.Templates, id)
 		for key, b := range d.Bindings {
 			if b.TemplateID == id {

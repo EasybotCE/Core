@@ -19,6 +19,8 @@ export type Group = { adapterId: string; peerType: string; peerId: string; name:
 export type AdapterType = { type: string; name?: string; description?: string }
 export type ManagedResource = { id: string; name: string; version?: string; author?: string; description?: string; status?: string; enabled?: boolean }
 export type TemplateBinding = { serverId: string; templateId: string; enabled: boolean; settings?: Record<string, unknown> }
+export type PluginBinding = { serverId: string; pluginId: string; enabled: boolean; config?: Record<string, unknown> }
+export type PluginPage = { id: string; pluginId: string; serverId?: string; title: string; menu?: string; schema: unknown }
 export const api = {
  bridgeSnapshot: (id: string, refresh = false) => request<BridgeSnapshot>(`/api/v1/servers/${encodeURIComponent(id)}/bridge${refresh ? '?refresh=1' : ''}`),
   session: () => request<Session>('/api/v1/auth/session'),
@@ -34,6 +36,16 @@ export const api = {
   plugins: () => request<ManagedResource[]>('/api/v1/plugins'),
   importPlugin: (file: File) => { const body = new FormData(); body.append('file', file); return request<ManagedResource>('/api/v1/plugins/import', { method: 'POST', body }) },
   pluginAction: (id: string, action: 'enable' | 'disable' | 'reload') => request<{ id: string; action: string; accepted: boolean }>(`/api/v1/plugins/${encodeURIComponent(id)}/${action}`, { method: 'POST' }),
+  pluginLogs: (id: string) => request<Record<string, unknown>[]>(`/api/v1/plugins/${encodeURIComponent(id)}/logs`),
+  pluginEvents: (id: string) => request<Record<string, unknown>[]>(`/api/v1/plugins/${encodeURIComponent(id)}/events`),
+  pluginPermissions: (id: string) => request<string[]>(`/api/v1/plugins/${encodeURIComponent(id)}/permissions`),
+  serverPlugins: (id: string) => request<PluginBinding[]>(`/api/v1/servers/${encodeURIComponent(id)}/plugins`),
+  saveServerPlugin: (serverId: string, pluginId: string, payload: {enabled:boolean;config?:Record<string,unknown>}) => request<PluginBinding>(`/api/v1/servers/${encodeURIComponent(serverId)}/plugins/${encodeURIComponent(pluginId)}`, { method:'PUT', body:JSON.stringify(payload) }),
+  deleteServerPlugin: (serverId:string,pluginId:string) => request<void>(`/api/v1/servers/${encodeURIComponent(serverId)}/plugins/${encodeURIComponent(pluginId)}`,{method:'DELETE'}),
+  serverPluginAction: (serverId:string,pluginId:string,action:'enable'|'disable'|'reload') => request<Record<string,string>>(`/api/v1/servers/${encodeURIComponent(serverId)}/plugins/${encodeURIComponent(pluginId)}/${action}`,{method:'POST'}),
+  pluginPages: (serverId:string) => request<PluginPage[]>(`/api/v1/plugin-pages?serverId=${encodeURIComponent(serverId)}`),
+  pluginPage: (pluginId:string,pageId:string,serverId:string) => request<{page:PluginPage;data:unknown}>(`/api/v1/plugins/${encodeURIComponent(pluginId)}/pages/${encodeURIComponent(pageId)}?serverId=${encodeURIComponent(serverId)}`),
+  pluginPageAction: (pluginId:string,pageId:string,action:string,serverId:string,input:unknown) => request<{result:unknown}>(`/api/v1/plugins/${encodeURIComponent(pluginId)}/pages/${encodeURIComponent(pageId)}/actions/${encodeURIComponent(action)}?serverId=${encodeURIComponent(serverId)}`,{method:'POST',body:JSON.stringify(input)}),
   adapters: () => request<import('../../models').Entry[]>('/api/v1/adapter/list'),
   adapterTypes: () => request<AdapterType[]>('/api/v1/adapter/types'),
   adapterStatus: (id: string) => request<import('../../models').AdapterStatus>(`/api/v1/adapter/${encodeURIComponent(id)}/status`),

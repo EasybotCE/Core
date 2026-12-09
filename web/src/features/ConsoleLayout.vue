@@ -19,7 +19,7 @@ const drawer = shallowRef(false)
 const serversExpanded = shallowRef(true)
 const selectedServer = computed(() => String(route.params.serverId ?? ''))
 const serverList = computed(() => servers.data.value ?? [])
-const sectionTitles: Record<string, string> = { overview: '概况', credentials: '接入与凭据', groups: '会话关联', commands: '命令与权限', bindings: '玩家绑定', capabilities: '能力与扩展', settings: '服务器设置' }
+const sectionTitles: Record<string, string> = { overview: '概况', credentials: '接入与凭据', groups: '会话关联', commands: '命令与权限', bindings: '玩家绑定', capabilities: '能力与扩展', resources: '模板与插件', settings: '服务器设置' }
 const pageTitle = computed(() => route.meta.title ?? (route.path.includes('/servers/') ? '服务器工作区' : route.path.includes('adapters') ? '适配器 / 群组' : route.path.includes('templates') ? '图片模板' : route.path.includes('plugins') ? '插件' : route.path.includes('logs') ? '运行日志' : route.path.includes('servers') ? '服务器列表' : '概览'))
 const documentTitle = computed(() => {
   if (!selectedServer.value) return `${pageTitle.value} · EasybotCE`

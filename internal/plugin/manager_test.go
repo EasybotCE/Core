@@ -8,15 +8,28 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"easybot/internal/model"
 )
+
+type fakeServerRepository struct{}
+
+func (fakeServerRepository) Get(_ context.Context, kind, id string) (model.Record, error) {
+	if kind != "servers" || id == "" {
+		return model.Record{}, os.ErrNotExist
+	}
+	return model.Record{ID: id, Kind: kind}, nil
+}
 
 type fakeRuntime struct {
 	starts, stops int
 	err           error
+	servers       []string
 }
 
-func (f *fakeRuntime) Start(context.Context, Manifest, string, Host) (func(), error) {
+func (f *fakeRuntime) Start(_ context.Context, _ Manifest, _ string, host Host) (func(), error) {
 	f.starts++
+	f.servers = append(f.servers, host.ServerID)
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -42,7 +55,7 @@ func TestInstallEnableDisableBinding(t *testing.T) {
 	writePlugin(t, root, "demo", "main.js", "module.exports = 1", nil)
 	repo := &FileRepository{Path: filepath.Join(root, "state.json")}
 	rt := &fakeRuntime{}
-	m, err := NewManager(filepath.Join(root, "installed"), repo, rt, nil)
+	m, err := NewManager(filepath.Join(root, "installed"), repo, rt, nil, fakeServerRepository{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +72,8 @@ func TestInstallEnableDisableBinding(t *testing.T) {
 	if err = m.Enable(context.Background(), "demo"); err != nil {
 		t.Fatal(err)
 	}
-	if rt.starts != 1 {
-		t.Fatalf("starts=%d", rt.starts)
+	if rt.starts != 0 {
+		t.Fatalf("unbound plugin unexpectedly started: starts=%d", rt.starts)
 	}
 	b, err := m.Bind(context.Background(), "server-a", "demo", BindingRequest{Enabled: true, Config: json.RawMessage(`{"x":1}`)})
 	if err != nil {
@@ -73,6 +86,12 @@ func TestInstallEnableDisableBinding(t *testing.T) {
 	if err != nil || len(loaded.Bindings) != 1 {
 		t.Fatalf("state=%#v err=%v", loaded, err)
 	}
+	if err = m.EnableForServer(context.Background(), "server-a", "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if rt.starts != 1 || len(rt.servers) != 1 || rt.servers[0] != "server-a" {
+		t.Fatalf("server scoped starts=%d ids=%v", rt.starts, rt.servers)
+	}
 	if err = m.Disable(context.Background(), "demo"); err != nil {
 		t.Fatal(err)
 	}
@@ -84,13 +103,16 @@ func TestDependencyCycle(t *testing.T) {
 	root := t.TempDir()
 	writePlugin(t, root, "a", "a.js", "", []Dependency{{ID: "b", Required: true}})
 	writePlugin(t, root, "b", "b.js", "", []Dependency{{ID: "a", Required: true}})
-	m, _ := NewManager(filepath.Join(root, "installed"), &FileRepository{Path: filepath.Join(root, "state.json")}, &fakeRuntime{}, nil)
+	m, _ := NewManager(filepath.Join(root, "installed"), &FileRepository{Path: filepath.Join(root, "state.json")}, &fakeRuntime{}, nil, fakeServerRepository{})
 	for _, id := range []string{"a", "b"} {
 		if _, err := m.Install(context.Background(), Source{Path: filepath.Join(root, id)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := m.Enable(context.Background(), "a"); err == nil {
+	if err := m.Enable(context.Background(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if m.enableLocked(context.Background(), "a", "server-a", map[string]bool{}, map[string]bool{}) == nil {
 		t.Fatal("expected dependency cycle")
 	}
 }

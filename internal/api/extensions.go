@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,12 +14,14 @@ import (
 
 	"easybot/internal/plugin"
 	"easybot/internal/rendering"
+	"easybot/internal/runtime"
 	"easybot/internal/template"
 )
 
 func (s *server) registerExtensionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/templates", s.listTemplates)
 	mux.HandleFunc("POST /api/v1/templates/import", s.importTemplate)
+	mux.HandleFunc("POST /api/v1/templates/import-directory", s.importTemplateDirectory)
 	mux.HandleFunc("GET /api/v1/templates/runtime", s.templateRuntime)
 	mux.HandleFunc("GET /api/v1/templates/{templateId}", s.getTemplate)
 	mux.HandleFunc("DELETE /api/v1/templates/{templateId}", s.deleteTemplate)
@@ -31,10 +34,22 @@ func (s *server) registerExtensionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/plugins/{pluginId}/enable", s.enablePlugin)
 	mux.HandleFunc("POST /api/v1/plugins/{pluginId}/disable", s.disablePlugin)
 	mux.HandleFunc("POST /api/v1/plugins/{pluginId}/reload", s.reloadPlugin)
+	mux.HandleFunc("GET /api/v1/plugins/{pluginId}/logs", s.pluginLogs)
+	mux.HandleFunc("GET /api/v1/plugins/{pluginId}/events", s.pluginEvents)
+	mux.HandleFunc("GET /api/v1/plugins/{pluginId}/permissions", s.pluginPermissions)
+	mux.HandleFunc("GET /api/v1/plugin-pages", s.pluginPages)
+	mux.HandleFunc("GET /api/v1/plugins/{pluginId}/pages/{pageId}", s.pluginPage)
+	mux.HandleFunc("POST /api/v1/plugins/{pluginId}/pages/{pageId}/actions/{action}", s.pluginPageAction)
 	serverRoute := func(pattern string, handler http.HandlerFunc) { mux.HandleFunc(pattern, s.withServerScope(handler)) }
 	serverRoute("GET /api/v1/servers/{serverId}/templates", s.serverTemplates)
 	serverRoute("PUT /api/v1/servers/{serverId}/templates/{templateId}", s.saveServerTemplate)
 	serverRoute("DELETE /api/v1/servers/{serverId}/templates/{templateId}", s.deleteServerTemplate)
+	serverRoute("GET /api/v1/servers/{serverId}/plugins", s.serverPlugins)
+	serverRoute("PUT /api/v1/servers/{serverId}/plugins/{pluginId}", s.saveServerPlugin)
+	serverRoute("DELETE /api/v1/servers/{serverId}/plugins/{pluginId}", s.deleteServerPlugin)
+	serverRoute("POST /api/v1/servers/{serverId}/plugins/{pluginId}/enable", s.enableServerPlugin)
+	serverRoute("POST /api/v1/servers/{serverId}/plugins/{pluginId}/disable", s.disableServerPlugin)
+	serverRoute("POST /api/v1/servers/{serverId}/plugins/{pluginId}/reload", s.reloadServerPlugin)
 }
 
 func (s *server) listTemplates(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +123,28 @@ func (s *server) importTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, templateView(v))
+}
+func (s *server) importTemplateDirectory(w http.ResponseWriter, r *http.Request) {
+	if s.templates == nil {
+		managerUnavailable(w, "template manager")
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if !filepath.IsAbs(body.Path) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "directory path must be absolute"})
+		return
+	}
+	installed, err := s.templates.InstallDirectory(r.Context(), body.Path)
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, templateView(installed))
 }
 func (s *server) deleteTemplate(w http.ResponseWriter, r *http.Request) {
 	if s.templates == nil {
@@ -211,6 +248,199 @@ func (s *server) deleteServerTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+func (s *server) serverPlugins(w http.ResponseWriter, r *http.Request) {
+	manager, ok := s.plugins.(ScopedPluginManager)
+	if !ok {
+		managerUnavailable(w, "scoped plugin manager")
+		return
+	}
+	items, err := manager.ListBindings(r.Context(), r.PathValue("serverId"))
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+func (s *server) saveServerPlugin(w http.ResponseWriter, r *http.Request) {
+	manager, ok := s.plugins.(ScopedPluginManager)
+	if !ok {
+		managerUnavailable(w, "scoped plugin manager")
+		return
+	}
+	var req plugin.BindingRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	binding, err := manager.Bind(r.Context(), r.PathValue("serverId"), r.PathValue("pluginId"), req)
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	if binding.Enabled {
+		if err := manager.EnableForServer(r.Context(), binding.ServerID, binding.PluginID); err != nil {
+			managerError(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, binding)
+}
+func (s *server) deleteServerPlugin(w http.ResponseWriter, r *http.Request) {
+	manager, ok := s.plugins.(ScopedPluginManager)
+	if !ok {
+		managerUnavailable(w, "scoped plugin manager")
+		return
+	}
+	if err := manager.Unbind(r.Context(), r.PathValue("serverId"), r.PathValue("pluginId")); err != nil {
+		managerError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+func (s *server) enableServerPlugin(w http.ResponseWriter, r *http.Request) {
+	manager, ok := s.plugins.(ScopedPluginManager)
+	if !ok {
+		managerUnavailable(w, "scoped plugin manager")
+		return
+	}
+	id, serverID := r.PathValue("pluginId"), r.PathValue("serverId")
+	if err := manager.EnableForServer(r.Context(), serverID, id); err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"pluginId": id, "serverId": serverID, "status": "enabled"})
+}
+func (s *server) disableServerPlugin(w http.ResponseWriter, r *http.Request) {
+	manager, ok := s.plugins.(ScopedPluginManager)
+	if !ok {
+		managerUnavailable(w, "scoped plugin manager")
+		return
+	}
+	id, serverID := r.PathValue("pluginId"), r.PathValue("serverId")
+	if err := manager.DisableForServer(r.Context(), serverID, id); err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"pluginId": id, "serverId": serverID, "status": "disabled"})
+}
+func (s *server) reloadServerPlugin(w http.ResponseWriter, r *http.Request) {
+	manager, ok := s.plugins.(ScopedPluginManager)
+	if !ok {
+		managerUnavailable(w, "scoped plugin manager")
+		return
+	}
+	id, serverID := r.PathValue("pluginId"), r.PathValue("serverId")
+	if err := manager.ReloadForServer(r.Context(), serverID, id); err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"pluginId": id, "serverId": serverID, "status": "reloaded"})
+}
+func (s *server) pluginLogs(w http.ResponseWriter, r *http.Request) {
+	if s.logs == nil {
+		writeJSON(w, http.StatusOK, []any{})
+		return
+	}
+	id := r.PathValue("pluginId")
+	var out []runtime.LogEntry
+	for _, entry := range s.logs.Recent(500) {
+		if entry.Source == "plugin" || strings.HasPrefix(entry.Source, "plugin/") || strings.Contains(entry.Message, `"plugin_id":"`+id+`"`) {
+			out = append(out, entry)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+func (s *server) pluginEvents(w http.ResponseWriter, r *http.Request) {
+	manager, ok := s.plugins.(interface{ Events() *plugin.EventBus })
+	if !ok {
+		managerUnavailable(w, "plugin event bus")
+		return
+	}
+	var out []plugin.Subscription
+	for _, sub := range manager.Events().Subscriptions() {
+		if sub.PluginID == r.PathValue("pluginId") {
+			out = append(out, sub)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+func (s *server) pluginPermissions(w http.ResponseWriter, r *http.Request) {
+	if s.plugins == nil {
+		managerUnavailable(w, "plugin manager")
+		return
+	}
+	v, err := s.plugins.Get(r.Context(), r.PathValue("pluginId"))
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v.Manifest.Permissions)
+}
+func (s *server) pluginPages(w http.ResponseWriter, r *http.Request) {
+	manager, ok := s.plugins.(ScopedPluginManager)
+	if !ok {
+		managerUnavailable(w, "plugin UI registry")
+		return
+	}
+	serverID := r.URL.Query().Get("serverId")
+	if _, err := s.store.Get(r.Context(), "servers", serverID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	var pages []plugin.Page
+	for _, page := range manager.PageRegistry().List("") {
+		if manager.AuthorizePage(page.PluginID, page.ID, serverID) {
+			pages = append(pages, page)
+		}
+	}
+	writeJSON(w, http.StatusOK, pages)
+}
+func (s *server) pluginPage(w http.ResponseWriter, r *http.Request) {
+	manager, ok := s.plugins.(ScopedPluginManager)
+	if !ok {
+		managerUnavailable(w, "plugin UI registry")
+		return
+	}
+	serverID := r.URL.Query().Get("serverId")
+	pluginID, pageID := r.PathValue("pluginId"), r.PathValue("pageId")
+	if !manager.AuthorizePage(pluginID, pageID, serverID) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"message": "plugin page is not authorized for this server"})
+		return
+	}
+	var query map[string]string
+	_ = json.NewDecoder(r.Body).Decode(&query)
+	data, err := manager.PageRegistry().Load(r.Context(), pluginID, pageID, plugin.PageRequest{ServerID: serverID, Query: query})
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	page, _ := manager.PageRegistry().Get(pluginID, pageID)
+	writeJSON(w, http.StatusOK, map[string]any{"page": page, "data": data})
+}
+func (s *server) pluginPageAction(w http.ResponseWriter, r *http.Request) {
+	manager, ok := s.plugins.(ScopedPluginManager)
+	if !ok {
+		managerUnavailable(w, "plugin UI registry")
+		return
+	}
+	serverID := r.URL.Query().Get("serverId")
+	pluginID, pageID := r.PathValue("pluginId"), r.PathValue("pageId")
+	if !manager.AuthorizePage(pluginID, pageID, serverID) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"message": "plugin page action is not authorized for this server"})
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "invalid action body"})
+		return
+	}
+	result, err := manager.PageRegistry().Invoke(r.Context(), pluginID, pageID, r.PathValue("action"), plugin.ActionRequest{ServerID: serverID, Input: raw})
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": result})
+}
+
 func (s *server) listPlugins(w http.ResponseWriter, r *http.Request) {
 	if s.plugins == nil {
 		managerUnavailable(w, "plugin manager")
