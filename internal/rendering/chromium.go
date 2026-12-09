@@ -55,11 +55,6 @@ func (r *ChromiumRenderer) acquire(ctx context.Context) error {
 	}
 }
 func (r *ChromiumRenderer) release() { <-r.sem }
-func initializeBrowser(allocator context.Context) error {
-	browser, cancel := chromedp.NewContext(allocator)
-	defer cancel()
-	return chromedp.Run(browser)
-}
 func (r *ChromiumRenderer) allocator() (context.Context, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
