@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"easybot/internal/adapter/types"
 	"easybot/internal/model"
+	"easybot/internal/plugin"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -26,23 +27,24 @@ type CommandAction struct {
 	FallbackOnFailure bool   `json:"fallbackOnFailure,omitempty"`
 }
 type TextCommand struct {
-	Action       *CommandAction `json:"action,omitempty"`
-	Keyword      string         `json:"keyword"`
-	Aliases      []string       `json:"aliases"`
-	Prefix       string         `json:"prefix"`
-	Match        string         `json:"match"`
-	Reply        string         `json:"reply"`
-	Permission   string         `json:"permission"`
-	IdentityID   string         `json:"identityId"`
-	AdapterIDs   []string       `json:"adapterIds"`
-	PeerTypes    []string       `json:"peerTypes"`
-	PeerIDs      []string       `json:"peerIds"`
-	UserIDs      []string       `json:"userIds"`
-	MinArgs      int            `json:"minArgs"`
-	MaxArgs      int            `json:"maxArgs"`
-	UserCooldown int            `json:"userCooldown"`
-	PeerCooldown int            `json:"peerCooldown"`
-	PerMinute    int            `json:"perMinute"`
+	Action         *CommandAction `json:"action,omitempty"`
+	RequireBinding bool           `json:"requireBinding,omitempty"`
+	Keyword        string         `json:"keyword"`
+	Aliases        []string       `json:"aliases"`
+	Prefix         string         `json:"prefix"`
+	Match          string         `json:"match"`
+	Reply          string         `json:"reply"`
+	Permission     string         `json:"permission"`
+	IdentityID     string         `json:"identityId"`
+	AdapterIDs     []string       `json:"adapterIds"`
+	PeerTypes      []string       `json:"peerTypes"`
+	PeerIDs        []string       `json:"peerIds"`
+	UserIDs        []string       `json:"userIds"`
+	MinArgs        int            `json:"minArgs"`
+	MaxArgs        int            `json:"maxArgs"`
+	UserCooldown   int            `json:"userCooldown"`
+	PeerCooldown   int            `json:"peerCooldown"`
+	PerMinute      int            `json:"perMinute"`
 }
 type CommandMember struct {
 	AdapterID string `json:"adapterId"`
@@ -93,6 +95,7 @@ type Commands struct {
 	repository CommandRepository
 	sender     CommandSender
 	images     ImageTemplateExecutor
+	events     CommandEventPublisher
 	logger     *slog.Logger
 	mu         sync.Mutex
 	cooldown   map[string]time.Time
@@ -101,11 +104,58 @@ type Commands struct {
 	now        func() time.Time
 }
 
+// CommandEventPublisher forwards server-scoped command events to plugins.
+type CommandEventPublisher interface {
+	Publish(context.Context, plugin.EventEnvelope) (plugin.PublishResult, error)
+}
+
+// AccountBindingChecker resolves whether a social account is bound on a server.
+type AccountBindingChecker interface {
+	IsAccountBoundForServer(context.Context, string, string, string) (bool, error)
+}
+
 func NewCommands(repo CommandRepository, sender CommandSender, logger *slog.Logger) *Commands {
 	return &Commands{repository: repo, sender: sender, logger: logger, cooldown: map[string]time.Time{}, windows: map[string][]time.Time{}, slots: make(chan struct{}, 4), now: time.Now}
 }
 
-func (s *Commands) SetImageExecutor(executor ImageTemplateExecutor) { s.images = executor }
+func (s *Commands) SetImageExecutor(executor ImageTemplateExecutor)       { s.images = executor }
+func (s *Commands) SetExtensionPublisher(publisher CommandEventPublisher) { s.events = publisher }
+
+func (s *Commands) publish(ctx context.Context, eventType, serverID string, payload any) {
+	if s.events == nil || serverID == "" {
+		return
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	_, _ = s.events.Publish(ctx, plugin.EventEnvelope{
+		Type: eventType, ServerID: serverID, OccurredAt: time.Now().UTC(), Source: "command",
+		Payload: json.RawMessage(raw),
+	})
+}
+
+// requireBound enforces the optional per-command binding requirement. A missing
+// binding checker fails closed: the command is rejected rather than executed
+// as if the player were bound.
+func (s *Commands) requireBound(ctx context.Context, serverID string, e types.Event) (bool, string) {
+	checker, ok := s.repository.(AccountBindingChecker)
+	if !ok {
+		return false, "binding_check_unavailable"
+	}
+	platform := e.Platform
+	if platform == "" {
+		platform = "qq"
+	}
+	bound, err := checker.IsAccountBoundForServer(ctx, serverID, platform, e.SenderID)
+	if err != nil {
+		return false, "binding_check_failed"
+	}
+	if !bound {
+		return false, "binding_required"
+	}
+	return true, ""
+}
 func ValidateCommandRecord(item Record) error {
 	bad := func(message string) error { return &ValidationError{Message: message} }
 	if item.Kind == "command-identities" {
@@ -475,6 +525,12 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 				d.Reason = reason
 			}
 		}
+		if d.Allowed && c.RequireBinding {
+			if bound, reason := s.requireBound(ctx, e.ServerID, e); !bound {
+				d.Allowed = false
+				d.Reason = reason
+			}
+		}
 		started := time.Now()
 		eventID := e.ID
 		if eventID == "" {
@@ -502,6 +558,11 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 			audit.State = "rejected"
 			audit.Reason = d.Reason
 		} else {
+			s.publish(ctx, "command.before_execute", e.ServerID, map[string]any{
+				"commandId": item.ID, "keyword": c.Keyword, "args": d.Args,
+				"adapterId": e.AdapterID, "peerType": e.MessageType, "peerId": e.PeerID, "actor": e.SenderID,
+				"eventId": eventID,
+			})
 			select {
 			case s.slots <- struct{}{}:
 				sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -561,6 +622,11 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 			s.logger.Error("命令审计写入失败", "server_id", e.ServerID, "execution", audit.ID)
 			return err
 		}
+		s.publish(ctx, "command.after_execute", e.ServerID, map[string]any{
+			"commandId": item.ID, "state": audit.State, "reason": audit.Reason,
+			"durationMs": audit.DurationMS, "eventId": eventID, "executionId": audit.ID,
+			"image": c.Action != nil && c.Action.Type == "image-template",
+		})
 		s.logger.Info("命令处理", "server_id", e.ServerID, "command", item.ID, "adapter", e.AdapterID, "peer", e.PeerID, "event", eventID, "result", audit.State, "reason", audit.Reason, "duration_ms", audit.DurationMS)
 		return nil // one matched command per event; stable ID order resolves collisions
 	}

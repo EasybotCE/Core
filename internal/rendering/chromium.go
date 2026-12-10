@@ -19,6 +19,7 @@ import (
 
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
+	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
 
@@ -27,15 +28,27 @@ type ChromiumConfig struct {
 	MaxConcurrent   int
 	DefaultTimeout  time.Duration
 	ScreenshotDelay time.Duration
+	// UserDataDir gives Chromium a writable profile location. When empty the
+	// browser default (system temp) is used; deployments with restricted temp
+	// directories should point this at the application data directory.
+	UserDataDir string
+	// ArtifactDir stores rendered PNGs for short-lived diagnostic retrieval.
+	ArtifactDir string
+	JobTTL      time.Duration
 }
 type ChromiumRenderer struct {
 	cfg         ChromiumConfig
 	sem         chan struct{}
+	jobs        *MemoryJobStore
 	mu          sync.Mutex
 	allocCtx    context.Context
 	cancelAlloc context.CancelFunc
 	status      RuntimeStatus
+	failures    int
+	openUntil   time.Time
 }
+
+const circuitFailureThreshold = 3
 
 func NewChromiumRenderer(cfg ChromiumConfig) *ChromiumRenderer {
 	if cfg.MaxConcurrent <= 0 {
@@ -44,7 +57,34 @@ func NewChromiumRenderer(cfg ChromiumConfig) *ChromiumRenderer {
 	if cfg.DefaultTimeout <= 0 {
 		cfg.DefaultTimeout = 30 * time.Second
 	}
-	return &ChromiumRenderer{cfg: cfg, sem: make(chan struct{}, cfg.MaxConcurrent)}
+	return &ChromiumRenderer{cfg: cfg, sem: make(chan struct{}, cfg.MaxConcurrent), jobs: NewJobStore(cfg.ArtifactDir, cfg.JobTTL, 32)}
+}
+
+// Jobs exposes the short-lived render job store for diagnostics endpoints.
+func (r *ChromiumRenderer) Jobs() *MemoryJobStore { return r.jobs }
+func (r *ChromiumRenderer) jobByID(id string) (RenderJob, error) {
+	return r.jobs.GetJob(context.Background(), id)
+}
+func (r *ChromiumRenderer) breakerOpen() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if time.Now().Before(r.openUntil) {
+		return ErrCircuitOpen
+	}
+	return nil
+}
+func (r *ChromiumRenderer) recordResult(failed bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !failed {
+		r.failures = 0
+		return
+	}
+	r.failures++
+	if r.failures >= circuitFailureThreshold {
+		r.openUntil = time.Now().Add(30 * time.Second)
+		r.failures = 0
+	}
 }
 func (r *ChromiumRenderer) acquire(ctx context.Context) error {
 	select {
@@ -70,6 +110,12 @@ func (r *ChromiumRenderer) allocator() (context.Context, error) {
 	}
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	opts = append(opts, chromedp.ExecPath(path), chromedp.Flag("disable-gpu", true), chromedp.Flag("disable-extensions", true))
+	if r.cfg.UserDataDir != "" {
+		if err := os.MkdirAll(r.cfg.UserDataDir, 0700); err != nil {
+			return nil, fmt.Errorf("create Chromium profile directory: %w", err)
+		}
+		opts = append(opts, chromedp.UserDataDir(r.cfg.UserDataDir))
+	}
 	allocator, cancel := chromedp.NewExecAllocator(context.Background(), opts...)
 	browser, cancelBrowser := chromedp.NewContext(allocator)
 	if err := chromedp.Run(browser); err != nil {
@@ -92,6 +138,33 @@ func (r *ChromiumRenderer) Close() {
 }
 func (r *ChromiumRenderer) Render(parent context.Context, req RenderRequest) (RenderResult, error) {
 	started := time.Now()
+	job := RenderJob{ID: newRenderID(), ServerID: req.ServerID, TemplateID: req.TemplateID, ItemKey: req.ItemKey, Status: "running", StartedAt: started.UTC(), Width: req.Width, Height: req.Height}
+	if err := r.breakerOpen(); err != nil {
+		job.Status, job.Error, job.FinishedAt = "failed", err.Error(), time.Now().UTC()
+		job = r.jobs.Save(job, nil)
+		return RenderResult{JobID: job.ID}, err
+	}
+	result, err := r.render(parent, req, started, &job)
+	if err != nil {
+		failed := !errors.Is(err, context.Canceled) && !errors.Is(err, ErrUnavailable)
+		r.recordResult(failed)
+		job.Status, job.Error, job.FinishedAt = "failed", err.Error(), time.Now().UTC()
+		job.Duration = time.Since(started)
+		job.FailedRequests = result.FailedRequests
+		job.Logs = result.Logs
+		saved := r.jobs.Save(job, nil)
+		result.JobID = saved.ID
+		return result, err
+	}
+	r.recordResult(false)
+	job.Status, job.FinishedAt, job.Duration = "completed", time.Now().UTC(), time.Since(started)
+	job.FailedRequests, job.Logs = result.FailedRequests, result.Logs
+	saved := r.jobs.Save(job, result.PNG)
+	result.JobID = saved.ID
+	return result, nil
+}
+
+func (r *ChromiumRenderer) render(parent context.Context, req RenderRequest, started time.Time, job *RenderJob) (RenderResult, error) {
 	if !req.AllowNoServer {
 		if err := req.Context.Validate(); err != nil {
 			return RenderResult{}, err
@@ -133,6 +206,37 @@ func (r *ChromiumRenderer) Render(parent context.Context, req RenderRequest) (Re
 	localURL := local.URL
 	var failedMu sync.Mutex
 	var failed []string
+	var logsMu sync.Mutex
+	var logs []string
+	appendLog := func(line string) {
+		logsMu.Lock()
+		defer logsMu.Unlock()
+		if len(logs) >= 100 {
+			return
+		}
+		if len(line) > 4096 {
+			line = line[:4096]
+		}
+		logs = append(logs, line)
+	}
+	chromedp.ListenTarget(page, func(ev any) {
+		switch typed := ev.(type) {
+		case *cdpruntime.EventConsoleAPICalled:
+			parts := make([]string, 0, len(typed.Args))
+			for _, arg := range typed.Args {
+				if len(arg.Value) > 0 {
+					parts = append(parts, string(arg.Value))
+				} else {
+					parts = append(parts, arg.Description)
+				}
+			}
+			appendLog("console." + string(typed.Type) + ": " + strings.Join(parts, " "))
+		case *cdpruntime.EventExceptionThrown:
+			if typed.ExceptionDetails != nil {
+				appendLog("exception: " + typed.ExceptionDetails.Text + " " + typed.ExceptionDetails.Exception.Description)
+			}
+		}
+	})
 	chromedp.ListenTarget(page, func(ev any) {
 		paused, ok := ev.(*fetch.EventRequestPaused)
 		if !ok || paused.Request == nil {
@@ -155,7 +259,7 @@ func (r *ChromiumRenderer) Render(parent context.Context, req RenderRequest) (Re
 		return RenderResult{}, err
 	}
 	expr := "window.__EASYBOT_CONTEXT__=" + string(ctxValue) + ";"
-	actions := []chromedp.Action{fetch.Enable().WithPatterns([]*fetch.RequestPattern{{URLPattern: "*", RequestStage: fetch.RequestStageRequest}}), chromedp.EmulateViewport(int64(req.Width), int64(req.Height)), chromedp.Navigate(localURL + "/" + strings.TrimPrefix(filepath.ToSlash(req.ItemPath), "/")), chromedp.WaitReady("body", chromedp.ByQuery), chromedp.Evaluate(expr, nil)}
+	actions := []chromedp.Action{cdpruntime.Enable(), fetch.Enable().WithPatterns([]*fetch.RequestPattern{{URLPattern: "*", RequestStage: fetch.RequestStageRequest}}), chromedp.EmulateViewport(int64(req.Width), int64(req.Height)), chromedp.Navigate(localURL + "/" + strings.TrimPrefix(filepath.ToSlash(req.ItemPath), "/")), chromedp.WaitReady("body", chromedp.ByQuery), chromedp.Evaluate(expr, nil)}
 	delay := req.Wait
 	if delay <= 0 {
 		delay = r.cfg.ScreenshotDelay
@@ -173,12 +277,18 @@ func (r *ChromiumRenderer) Render(parent context.Context, req RenderRequest) (Re
 		failedMu.Lock()
 		diagnostics := append([]string(nil), failed...)
 		failedMu.Unlock()
-		return RenderResult{Duration: time.Since(started), FailedRequests: diagnostics}, fmt.Errorf("chromium render: %w", err)
+		logsMu.Lock()
+		consoleLogs := append([]string(nil), logs...)
+		logsMu.Unlock()
+		return RenderResult{Duration: time.Since(started), FailedRequests: diagnostics, Logs: consoleLogs}, fmt.Errorf("chromium render: %w", err)
 	}
 	failedMu.Lock()
 	diagnostics := append([]string(nil), failed...)
 	failedMu.Unlock()
-	return RenderResult{PNG: png, Width: req.Width, Height: req.Height, Duration: time.Since(started), FailedRequests: diagnostics}, nil
+	logsMu.Lock()
+	consoleLogs := append([]string(nil), logs...)
+	logsMu.Unlock()
+	return RenderResult{PNG: png, Width: req.Width, Height: req.Height, Duration: time.Since(started), FailedRequests: diagnostics, Logs: consoleLogs}, nil
 }
 func validateRequest(req RenderRequest) error {
 	if req.TemplateRoot == "" || req.ItemPath == "" {

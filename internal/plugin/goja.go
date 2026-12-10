@@ -1,15 +1,11 @@
 package plugin
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,412 +13,407 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
+	"github.com/dop251/goja/parser"
 	"github.com/dop251/goja_nodejs/require"
 )
 
-// GojaRuntime starts one isolated VM per enabled plugin. It intentionally supports
-// CommonJS only; unrestricted Node APIs, dynamic import, and raw HTML are excluded.
+// GojaRuntime serializes each plugin/server VM and bounds every entry into JS.
+// Host calls share the execution deadline. Process memory is still owned by Core.
 type GojaRuntime struct {
 	Timeout  time.Duration
 	Logger   Logger
 	mu       sync.Mutex
 	runtimes map[string]*gojaVM
 }
+
 type gojaVM struct {
-	vm       *goja.Runtime
-	cancel   func()
-	pluginID string
-	serverID string
-	mu       sync.Mutex
-	active   sync.WaitGroup
-	stopping chan struct{}
+	vm          *goja.Runtime
+	ctx         context.Context
+	cancel      context.CancelFunc
+	gate        chan struct{}
+	stopOnce    sync.Once
+	callContext context.Context // Accessed only while holding gate.
+	failures    int
+	logWindow   time.Time
+	logCount    int
 }
 
 func NewGojaRuntime(timeout time.Duration, logger Logger) *GojaRuntime {
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
-	return &GojaRuntime{Timeout: timeout, Logger: logger, runtimes: map[string]*gojaVM{}}
+	return &GojaRuntime{Timeout: timeout, Logger: logger, runtimes: make(map[string]*gojaVM)}
 }
 
-func (g *GojaRuntime) Start(ctx context.Context, m Manifest, entry string, host Host) (func(), error) {
+func (g *GojaRuntime) Start(ctx context.Context, manifest Manifest, entry string, host Host) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !host.Permissions["events"] {
-		host.Events = nil
-	}
-	if !host.Permissions["config"] {
-		host.Config = nil
-	}
-	if !host.Permissions["storage"] {
-		host.Storage = nil
-	}
-	if !host.Permissions["http"] {
-		host.HTTP = nil
-	}
-	data, err := os.ReadFile(entry)
+	entry, err := filepath.Abs(entry)
 	if err != nil {
 		return nil, err
 	}
-	vm := goja.New()
-	registry := require.NewRegistry(require.WithGlobalFolders(filepath.Dir(entry)))
-	registry.Enable(vm)
-	ctxRun, cancel := context.WithCancel(context.Background())
-	instance := &gojaVM{vm: vm, cancel: cancel, pluginID: m.ID, serverID: host.ServerID, stopping: make(chan struct{})}
-	runtimeKey := m.ID + "\x00" + host.ServerID
-	g.mu.Lock()
-	if g.runtimes == nil {
-		g.runtimes = map[string]*gojaVM{}
+	root := host.Root
+	if root == "" {
+		root = filepath.Dir(entry)
 	}
-	if old := g.runtimes[runtimeKey]; old != nil {
-		old.cancel()
-		old.vm.Interrupt("plugin replaced")
-	}
-	g.runtimes[runtimeKey] = instance
-	g.mu.Unlock()
-	g.expose(vm, host)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		select {
-		case <-ctxRun.Done():
-			vm.Interrupt("plugin stopped")
-		case <-ctx.Done():
-			vm.Interrupt("plugin start context canceled")
-		}
-	}()
-	if err := g.run(ctx, vm, func() error { _, e := vm.RunScript(entry, string(data)); return e }); err != nil {
-		cancel()
-		instance.mu.Lock()
-		close(instance.stopping)
-		instance.mu.Unlock()
-		<-done
-		g.remove(runtimeKey, instance)
+	root, err = filepath.Abs(root)
+	if err != nil {
 		return nil, err
 	}
-	stop := func() {
+	loader := func(name string) ([]byte, error) { return readPluginModule(root, name) }
+	// Source maps use the same restricted loader, including maps requested by eval.
+	vm := goja.New()
+	vm.SetMaxCallStackSize(512)
+	vm.SetParserOptions(parser.WithSourceMapLoader(loader))
+	registry := require.NewRegistry(require.WithLoader(loader))
+	modules := registry.Enable(vm)
+	lifetime, cancel := context.WithCancel(context.Background())
+	instance := &gojaVM{vm: vm, ctx: lifetime, cancel: cancel, gate: make(chan struct{}, 1)}
+	instance.gate <- struct{}{}
+	host.PluginID = manifest.ID
+	// Network access is derived from the server binding's granted host list, not
+	// from a shared process-wide client.
+	if host.HTTP == nil && host.Permissions["http"] {
+		host.HTTP = SafeHTTPClient{AllowedHosts: append([]string(nil), host.AllowedHosts...)}
+	}
+	key := pluginRunKey(manifest.ID, host.ServerID)
+	g.mu.Lock()
+	if g.runtimes[key] != nil {
+		g.mu.Unlock()
 		cancel()
-		vm.Interrupt("plugin stopped")
-		<-done
-		instance.mu.Lock()
-		close(instance.stopping)
-		instance.mu.Unlock()
-		instance.active.Wait()
-		g.remove(runtimeKey, instance)
+		return nil, errors.New("plugin runtime is already running for this server")
+	}
+	g.runtimes[key] = instance
+	g.mu.Unlock()
+	stop := func() {
+		instance.stopOnce.Do(func() {
+			cancel()
+			vm.Interrupt("plugin stopped")
+			<-instance.gate
+			defer func() { instance.gate <- struct{}{} }()
+			if host.Events != nil {
+				host.Events.UnsubscribePluginServer(host.PluginID, host.ServerID)
+			}
+			if host.UI != nil {
+				host.UI.UnregisterPluginServer(host.PluginID, host.ServerID)
+			}
+			g.mu.Lock()
+			if g.runtimes[key] == instance {
+				delete(g.runtimes, key)
+			}
+			g.mu.Unlock()
+		})
+	}
+	g.expose(instance, host)
+	// Loading the entry as a module provides module.exports, __dirname and local require.
+	if err := g.execute(instance, ctx, func() error { _, err := modules.Require(entry); return err }); err != nil {
+		stop()
+		return nil, err
 	}
 	return stop, nil
 }
-func (g *GojaRuntime) remove(key string, want *gojaVM) {
-	g.mu.Lock()
-	if g.runtimes[key] == want {
-		delete(g.runtimes, key)
+
+func readPluginModule(root, name string) ([]byte, error) {
+	candidate := name
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(root, candidate)
 	}
-	g.mu.Unlock()
-}
-func (g *GojaRuntime) run(ctx context.Context, vm *goja.Runtime, fn func() error) error {
-	done := make(chan error, 1)
-	go func() { done <- fn() }()
-	timer := time.NewTimer(g.Timeout)
-	defer timer.Stop()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		vm.Interrupt("context canceled")
-		return ctx.Err()
-	case <-timer.C:
-		vm.Interrupt("execution timeout")
-		return errors.New("plugin execution timed out")
+	relative, err := filepath.Rel(root, filepath.Clean(candidate))
+	if err != nil || !filepath.IsLocal(relative) {
+		return nil, errors.New("plugin module path escapes its installation")
 	}
-}
-func (g *GojaRuntime) expose(vm *goja.Runtime, h Host) {
-	instance := g.getRuntime(h.PluginID, h.ServerID)
-	logger := map[string]func(...any){"info": func(v ...any) { g.log(h, "info", v) }, "warn": func(v ...any) { g.log(h, "warn", v) }, "error": func(v ...any) { g.log(h, "error", v) }}
-	_ = vm.Set("logger", logger)
-	_ = vm.Set("plugin", map[string]any{"id": h.PluginID, "serverId": h.ServerID})
-	_ = vm.Set("on", func(event string, fn func(goja.FunctionCall) goja.Value) error {
-		if !h.Permissions["events"] || h.Events == nil {
-			return errors.New("events permission denied")
-		}
-		_, err := h.Events.SubscribeScoped(h.PluginID, h.ServerID, event, 0, func(ctx context.Context, e EventEnvelope) (EventResult, error) {
-			if instance == nil {
-				return EventResult{}, errors.New("plugin runtime unavailable")
-			}
-			var out EventResult
-			err := g.invoke(instance, ctx, func() error {
-				v := fn(goja.FunctionCall{This: vm.ToValue(nil), Arguments: []goja.Value{vm.ToValue(e)}})
-				return vm.ExportTo(v, &out)
-			})
-			return out, err
-		})
-		return err
-	})
-	if h.Config != nil && h.Permissions["config"] {
-		_ = vm.Set("config", map[string]any{"get": func(key string) (any, error) {
-			value, err := h.Config.Get(context.Background(), key)
-			if err != nil {
-				return nil, err
-			}
-			var out any
-			err = json.Unmarshal(value, &out)
-			return out, err
-		}, "set": func(key string, value any) error {
-			raw, err := json.Marshal(value)
-			if err != nil {
-				return err
-			}
-			return h.Config.Set(context.Background(), key, raw)
-		}})
+	assetRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
 	}
-	if h.Storage != nil && h.Permissions["storage"] {
-		storage := map[string]any{
-			"get": func(key string) (any, error) {
-				value, err := h.Storage.Get(context.Background(), key)
-				if err != nil {
-					return nil, err
-				}
-				var out any
-				err = json.Unmarshal(value, &out)
-				return out, err
-			},
-			"set": func(key string, value any) error {
-				raw, err := json.Marshal(value)
-				if err != nil {
-					return err
-				}
-				return h.Storage.Set(context.Background(), key, raw)
-			},
-			"delete": func(key string) error { return h.Storage.Delete(context.Background(), key) },
-		}
-		_ = vm.Set("storage", storage)
+	defer assetRoot.Close()
+	file, err := assetRoot.Open(relative)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, require.ModuleFileDoesNotExistError
 	}
-	if h.HTTP != nil && h.Permissions["http"] {
-		_ = vm.Set("http", map[string]any{"get": func(rawURL string) (any, error) {
-			status, body, err := h.HTTP.Do(context.Background(), "GET", rawURL, nil)
-			return map[string]any{"status": status, "body": string(body)}, err
-		}})
+	if err != nil {
+		return nil, err
 	}
-	if h.UI != nil && h.Permissions["ui"] {
-		_ = vm.Set("registerPage", func(id, title string, schema any, options map[string]goja.Value) error {
-			raw, err := json.Marshal(schema)
-			if err != nil {
-				return err
-			}
-			page := Page{ID: id, PluginID: h.PluginID, ServerID: h.ServerID, Title: title, Schema: raw, Actions: map[string]PageAction{}}
-			if value, ok := options["load"]; ok {
-				if load, ok := goja.AssertFunction(value); ok {
-					page.Load = func(ctx context.Context, req PageRequest) (any, error) {
-						var out any
-						err := g.invoke(instance, ctx, func() error {
-							v, e := load(vm.ToValue(nil), vm.ToValue(req))
-							if e != nil {
-								return e
-							}
-							return vm.ExportTo(v, &out)
-						})
-						return out, err
-					}
-				}
-			}
-			if value, ok := options["actions"]; ok {
-				if actions, ok := value.(*goja.Object); ok {
-					for _, action := range actions.Keys() {
-						if fn, ok := goja.AssertFunction(actions.Get(action)); ok {
-							actionName, callback := action, fn
-							page.Actions[actionName] = func(ctx context.Context, req ActionRequest) (any, error) {
-								var out any
-								err := g.invoke(instance, ctx, func() error {
-									v, e := callback(vm.ToValue(nil), vm.ToValue(req))
-									if e != nil {
-										return e
-									}
-									return vm.ExportTo(v, &out)
-								})
-								return out, err
-							}
-						}
-					}
-				}
-			}
-			return h.UI.RegisterPage(page)
-		})
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
 	}
+	if info.IsDir() {
+		return nil, require.ModuleFileDoesNotExistError
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("plugin module must be a regular file")
+	}
+	if info.Size() > 16<<20 {
+		return nil, errors.New("plugin module exceeds 16 MiB limit")
+	}
+	return ioReadLimited(file, 16<<20)
 }
 
 func (g *GojaRuntime) getRuntime(pluginID, serverID string) *gojaVM {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.runtimes[pluginID+"\x00"+serverID]
+	return g.runtimes[pluginRunKey(pluginID, serverID)]
 }
-func (g *GojaRuntime) invoke(instance *gojaVM, ctx context.Context, fn func() error) error {
-	instance.mu.Lock()
+
+func (g *GojaRuntime) execute(instance *gojaVM, ctx context.Context, fn func() error) error {
+	callContext, cancel := context.WithTimeout(ctx, g.Timeout)
+	defer cancel()
+	stopLifetime := context.AfterFunc(instance.ctx, cancel)
+	defer stopLifetime()
 	select {
-	case <-instance.stopping:
-		instance.mu.Unlock()
-		return errors.New("plugin is stopping")
-	default:
+	case <-callContext.Done():
+		return callContext.Err()
+	case <-instance.gate:
 	}
-	instance.active.Add(1)
-	instance.mu.Unlock()
-	defer instance.active.Done()
-	instance.mu.Lock()
-	defer instance.mu.Unlock()
-	return g.run(ctx, instance.vm, fn)
-}
-func (g *GojaRuntime) log(h Host, level string, args []any) {
-	if !h.Permissions["log"] && level != "error" {
-		return
+	defer func() { instance.gate <- struct{}{} }()
+	if err := callContext.Err(); err != nil {
+		return err
 	}
-	s := make([]string, 0, len(args))
-	for _, v := range args {
-		s = append(s, fmt.Sprint(v))
+	instance.vm.ClearInterrupt()
+	instance.callContext = callContext
+	done, watcherDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		select {
+		case <-callContext.Done():
+			instance.vm.Interrupt(callContext.Err())
+		case <-done:
+		}
+	}()
+	err := recoverJSCall(fn)
+	close(done)
+	<-watcherDone
+	instance.callContext = nil
+	if callContext.Err() != nil {
+		return callContext.Err()
 	}
-	if h.Logger != nil {
-		h.Logger.Log(level, strings.Join(s, " "))
-	}
-	if g.Logger != nil {
-		g.Logger.Log(level, strings.Join(s, " "))
-	}
-}
-
-type ScopedConfig struct {
-	PluginID, ServerID string
-	Backend            ConfigAPI
+	return err
 }
 
-func (s ScopedConfig) Get(ctx context.Context, key string) (json.RawMessage, error) {
-	if s.Backend == nil {
-		return nil, errors.New("config unavailable")
-	}
-	return s.Backend.Get(ctx, s.PluginID+"/"+s.ServerID+"/"+key)
-}
-func (s ScopedConfig) Set(ctx context.Context, key string, v json.RawMessage) error {
-	if s.Backend == nil {
-		return errors.New("config unavailable")
-	}
-	if !json.Valid(v) {
-		return errors.New("invalid config JSON")
-	}
-	return s.Backend.Set(ctx, s.PluginID+"/"+s.ServerID+"/"+key, v)
+func recoverJSCall(fn func() error) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = fmt.Errorf("plugin callback panic: %v", value)
+		}
+	}()
+	return fn()
 }
 
-type ScopedStorage struct {
-	PluginID string
-	Backend  StorageAPI
-}
-
-func (s ScopedStorage) Get(ctx context.Context, key string) (json.RawMessage, error) {
-	if s.Backend == nil {
-		return nil, errors.New("storage unavailable")
-	}
-	return s.Backend.Get(ctx, s.PluginID+"/"+key)
-}
-func (s ScopedStorage) Set(ctx context.Context, key string, v json.RawMessage) error {
-	if s.Backend == nil {
-		return errors.New("storage unavailable")
-	}
-	return s.Backend.Set(ctx, s.PluginID+"/"+key, v)
-}
-func (s ScopedStorage) Delete(ctx context.Context, key string) error {
-	if s.Backend == nil {
-		return errors.New("storage unavailable")
-	}
-	return s.Backend.Delete(ctx, s.PluginID+"/"+key)
-}
-
-type SafeHTTPClient struct {
-	Client       *http.Client
-	AllowedHosts []string
-	MaxBody      int64
-}
-
-func (c SafeHTTPClient) Do(ctx context.Context, method, rawURL string, body []byte) (int, []byte, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
-		return 0, nil, errors.New("only http(s) URLs are allowed")
-	}
-	if u.User != nil {
-		return 0, nil, errors.New("URL credentials are not allowed")
-	}
-	host := strings.ToLower(u.Hostname())
-	if !c.allowedHost(host) {
-		return 0, nil, errors.New("HTTP host is not allowed")
-	}
-	transport := &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-		dialHost, port, err := net.SplitHostPort(address)
+func (g *GojaRuntime) invoke(instance *gojaVM, host Host, ctx context.Context, callback goja.Callable, input any) (any, error) {
+	var output any
+	err := g.execute(instance, ctx, func() error {
+		value, err := callback(goja.Undefined(), instance.vm.ToValue(input))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if !strings.EqualFold(strings.Trim(dialHost, "[]"), host) {
-			return nil, errors.New("redirect host changed")
+		if goja.IsUndefined(value) || goja.IsNull(value) {
+			return nil
 		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		raw := value.Export()
+		data, err := json.Marshal(raw)
 		if err != nil {
-			return nil, err
+			return errors.New("plugin result must be JSON serializable")
 		}
-		for _, candidate := range ips {
-			if !candidate.IP.IsGlobalUnicast() || candidate.IP.IsPrivate() || candidate.IP.IsLoopback() || candidate.IP.IsLinkLocalUnicast() || candidate.IP.IsUnspecified() {
-				return nil, errors.New("HTTP destination resolves to a non-public address")
+		if len(data) > 1<<20 {
+			return errors.New("plugin result exceeds 1 MiB limit")
+		}
+		return json.Unmarshal(data, &output)
+	})
+	// Serialize circuit state separately from a VM entry already released by execute.
+	<-instance.gate
+	if err == nil {
+		instance.failures = 0
+	} else {
+		instance.failures++
+	}
+	faulted := instance.failures >= 3 && instance.ctx.Err() == nil
+	instance.gate <- struct{}{}
+	if faulted {
+		instance.cancel()
+		if host.OnFailure != nil {
+			go host.OnFailure(err)
+		}
+	}
+	return output, err
+}
+
+func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
+	vm := instance.vm
+	_ = vm.Set("plugin", map[string]any{"id": host.PluginID, "serverId": host.ServerID, "apiVersion": APIVersion})
+	logger := map[string]any{}
+	for _, level := range []string{"debug", "info", "warn", "error"} {
+		logger[level] = func(args ...any) { g.log(instance, host, level, args) }
+	}
+	_ = vm.Set("logger", logger)
+	_ = vm.Set("on", func(event string, callback goja.Callable, priority ...int) (uint64, error) {
+		if !host.Permissions["events"] || host.Events == nil {
+			return 0, errors.New("events permission denied")
+		}
+		rank := 0
+		if len(priority) > 0 {
+			rank = priority[0]
+		}
+		subscription, err := host.Events.SubscribeScoped(host.PluginID, host.ServerID, event, rank, func(ctx context.Context, event EventEnvelope) (EventResult, error) {
+			value, err := g.invoke(instance, host, ctx, callback, event)
+			if err != nil {
+				return EventResult{}, err
+			}
+			if value == nil {
+				return EventResult{}, nil
+			}
+			if cancel, ok := value.(bool); ok {
+				return EventResult{Cancel: cancel}, nil
+			}
+			data, _ := json.Marshal(value)
+			var result EventResult
+			err = json.Unmarshal(data, &result)
+			return result, err
+		})
+		return subscription.ID, err
+	})
+	_ = vm.Set("off", func(id uint64) error {
+		if !host.Permissions["events"] || host.Events == nil {
+			return errors.New("events permission denied")
+		}
+		for _, subscription := range host.Events.Subscriptions() {
+			if subscription.ID == id && subscription.PluginID == host.PluginID && subscription.ServerID == host.ServerID {
+				host.Events.Unsubscribe(id)
+				return nil
 			}
 		}
-		dialer := net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
-		var last error
-		for _, candidate := range ips {
-			conn, e := dialer.DialContext(ctx, network, net.JoinHostPort(candidate.IP.String(), port))
-			if e == nil {
-				return conn, nil
+		return os.ErrNotExist
+	})
+	if host.Permissions["config"] && host.Config != nil {
+		g.exposeData(instance, "config", host.Config, nil)
+	}
+	if host.Permissions["storage"] && host.Storage != nil {
+		g.exposeData(instance, "storage", host.Storage, host.Storage.Delete)
+	}
+	if host.Permissions["http"] && host.HTTP != nil {
+		_ = vm.Set("http", map[string]any{
+			"get": func(url string) (any, error) { return requestPluginHTTP(instance, host.HTTP, "GET", url, nil) },
+			"request": func(method, url string, body any) (any, error) {
+				data, err := json.Marshal(body)
+				if err != nil {
+					return nil, err
+				}
+				return requestPluginHTTP(instance, host.HTTP, method, url, data)
+			},
+		})
+	}
+	if host.Permissions["ui"] && host.UI != nil {
+		_ = vm.Set("registerPage", func(id, title string, schema any, options map[string]goja.Value) error {
+			raw, err := json.Marshal(schema)
+			if err != nil {
+				return err
 			}
-			last = e
-		}
-		return nil, last
-	}}
-	client := &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 3 {
-			return errors.New("too many redirects")
-		}
-		if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
-			return errors.New("redirect scheme is not allowed")
-		}
-		if !c.allowedHost(strings.ToLower(req.URL.Hostname())) {
-			return errors.New("redirect host is not allowed")
-		}
-		return nil
-	}}
-	limit := c.MaxBody
-	if limit <= 0 {
-		limit = 2 << 20
+			if len(raw) > 256<<10 {
+				return errors.New("page schema exceeds limit")
+			}
+			page := Page{ID: id, PluginID: host.PluginID, ServerID: host.ServerID, Title: title, Schema: raw, Actions: map[string]PageAction{}}
+			if menu, ok := options["menu"]; ok {
+				page.Menu = menu.String()
+			}
+			if loader, ok := goja.AssertFunction(options["load"]); ok {
+				page.Load = func(ctx context.Context, req PageRequest) (any, error) {
+					return g.invoke(instance, host, ctx, loader, req)
+				}
+			}
+			if actions, ok := options["actions"].(*goja.Object); ok {
+				if len(actions.Keys()) > 32 {
+					return errors.New("page action limit exceeded")
+				}
+				for _, name := range actions.Keys() {
+					if callback, ok := goja.AssertFunction(actions.Get(name)); ok {
+						page.Actions[name] = func(ctx context.Context, req ActionRequest) (any, error) {
+							return g.invoke(instance, host, ctx, callback, req)
+						}
+					}
+				}
+			}
+			return host.UI.RegisterPage(page)
+		})
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
-	if err != nil {
-		return 0, nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	b, err := ioReadLimited(resp.Body, limit)
-	return resp.StatusCode, b, err
 }
-func (c SafeHTTPClient) allowedHost(host string) bool {
-	if len(c.AllowedHosts) == 0 {
-		return false
-	}
-	for _, allowed := range c.AllowedHosts {
-		if strings.EqualFold(host, strings.ToLower(strings.TrimSpace(allowed))) {
-			return true
-		}
-	}
-	return false
+
+type pluginDataAPI interface {
+	Get(context.Context, string) (json.RawMessage, error)
+	Set(context.Context, string, json.RawMessage) error
 }
-func ioReadLimited(r io.Reader, limit int64) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+
+func (g *GojaRuntime) exposeData(instance *gojaVM, name string, backend pluginDataAPI, remove func(context.Context, string) error) {
+	api := map[string]any{
+		"get": func(key string) (any, error) {
+			raw, err := backend.Get(instance.callContext, key)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			var value any
+			err = json.Unmarshal(raw, &value)
+			return value, err
+		},
+		"set": func(key string, value any) error {
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			return backend.Set(instance.callContext, key, raw)
+		},
+	}
+	if remove != nil {
+		api["delete"] = func(key string) error { return remove(instance.callContext, key) }
+	}
+	_ = instance.vm.Set(name, api)
+}
+
+func requestPluginHTTP(instance *gojaVM, client HTTPAPI, method, url string, body []byte) (any, error) {
+	status, data, err := client.Do(instance.callContext, method, url, body)
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(b)) > limit {
-		return nil, errors.New("HTTP response exceeds limit")
+	return map[string]any{"status": status, "body": string(data)}, nil
+}
+
+func (g *GojaRuntime) log(instance *gojaVM, host Host, level string, args []any) {
+	if !host.Permissions["log"] {
+		return
 	}
-	return b, nil
+	if time.Since(instance.logWindow) >= time.Minute {
+		instance.logWindow = time.Now()
+		instance.logCount = 0
+	}
+	if instance.logCount >= 100 {
+		return
+	}
+	instance.logCount++
+	parts := make([]string, 0, len(args))
+	for _, value := range args {
+		parts = append(parts, fmt.Sprint(value))
+	}
+	message := strings.Join(parts, " ")
+	if len(message) > 8192 {
+		message = message[:8192]
+	}
+	if host.Logger != nil {
+		host.Logger.Log(level, message)
+	} else if g.Logger != nil {
+		g.Logger.Log(level, "["+host.PluginID+"/"+host.ServerID+"] "+message)
+	}
+}
+
+func ioReadLimited(reader io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("resource exceeds byte limit")
+	}
+	return data, nil
 }

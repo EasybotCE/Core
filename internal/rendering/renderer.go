@@ -3,12 +3,14 @@ package rendering
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 )
 
 var (
 	ErrInvalidContext = errors.New("rendering context requires server identity")
 	ErrUnavailable    = errors.New("chromium runtime unavailable")
+	ErrCircuitOpen    = errors.New("renderer circuit breaker is open")
 )
 
 type RenderRequest struct {
@@ -20,8 +22,12 @@ type RenderRequest struct {
 	Timeout       time.Duration
 	AllowNoServer bool
 	Context       RenderContext
+	ServerID      string
+	TemplateID    string
+	ItemKey       string
 }
 type RenderResult struct {
+	JobID          string        `json:"renderId"`
 	PNG            []byte        `json:"-"`
 	Width          int           `json:"width"`
 	Height         int           `json:"height"`
@@ -29,8 +35,28 @@ type RenderResult struct {
 	Logs           []string      `json:"logs,omitempty"`
 	FailedRequests []string      `json:"failedRequests,omitempty"`
 }
+type RenderJob struct {
+	ID             string        `json:"id"`
+	ServerID       string        `json:"serverId,omitempty"`
+	TemplateID     string        `json:"templateId"`
+	ItemKey        string        `json:"itemKey"`
+	Status         string        `json:"status"`
+	StartedAt      time.Time     `json:"startedAt"`
+	FinishedAt     time.Time     `json:"finishedAt"`
+	Duration       time.Duration `json:"duration"`
+	Error          string        `json:"error,omitempty"`
+	Width          int           `json:"width"`
+	Height         int           `json:"height"`
+	Logs           []string      `json:"logs,omitempty"`
+	FailedRequests []string      `json:"failedRequests,omitempty"`
+	ExpiresAt      time.Time     `json:"expiresAt"`
+}
 type Renderer interface {
 	Render(context.Context, RenderRequest) (RenderResult, error)
+}
+type JobStore interface {
+	GetJob(context.Context, string) (RenderJob, error)
+	OpenJobImage(context.Context, string) (io.ReadCloser, error)
 }
 type RuntimeStatus struct {
 	Available  bool      `json:"available"`

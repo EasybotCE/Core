@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -205,16 +206,24 @@ func (h *Service) BridgeCallbacks() bridge.Callbacks {
 		},
 		OnChat: func(serverID string, packet bridge.SyncMessagePacket) {
 			h.bridgeLogger.Info("收到 Minecraft 聊天", "player", packet.Player.PlayerName, "server", serverID)
+			h.publish(serverID, "server.chat", "bridge", packet.Player.PlayerUUID, map[string]any{
+				"playerName": packet.Player.PlayerName, "playerUuid": packet.Player.PlayerUUID, "content": packet.Message,
+			})
 			if h.router != nil {
 				h.router.OnMinecraftChat(serverID, packet)
 			}
 		},
 		OnEnterExit: func(serverID string, packet bridge.SyncEnterExitMessagePacket) {
 			state := "left"
+			eventType := "server.player.leave"
 			if packet.IsEnter {
 				state = "joined"
+				eventType = "server.player.join"
 			}
 			h.bridgeLogger.Info("玩家状态变化", "player", packet.Player.PlayerName, "state", state, "server", serverID)
+			h.publish(serverID, eventType, "bridge", packet.Player.PlayerUUID, map[string]any{
+				"playerName": packet.Player.PlayerName, "playerUuid": packet.Player.PlayerUUID,
+			})
 		},
 		OnDeath: func(serverID string, packet bridge.SyncDeathMessagePacket) {
 			h.bridgeLogger.Info("玩家死亡", "server", serverID, "detail", packet.Raw)
@@ -222,9 +231,40 @@ func (h *Service) BridgeCallbacks() bridge.Callbacks {
 		OnState: func(serverID string, online bool) {
 			if online {
 				h.bridgeLogger.Info("Minecraft 服务器已连接", "server", serverID)
+				h.publish(serverID, "bridge.connected", "bridge", "", map[string]any{})
 				return
 			}
 			h.bridgeLogger.Warn("Minecraft 服务器已断开", "server", serverID)
+			h.publish(serverID, "bridge.disconnected", "bridge", "", map[string]any{})
 		},
+	}
+}
+
+// publish forwards one server-scoped event to the plugin bus. Events without a
+// trusted server identity are dropped rather than broadcast globally.
+func (h *Service) publish(serverID, eventType, source, actor string, payload any) {
+	if h.extensions == nil || serverID == "" {
+		return
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		h.bridgeLogger.Warn("插件事件负载序列化失败", "event", eventType, "server", serverID)
+		return
+	}
+	result, err := h.extensions.Publish(h.ctx, plugin.EventEnvelope{
+		ID:         fmt.Sprintf("%s-%d", eventType, time.Now().UnixNano()),
+		Type:       eventType,
+		ServerID:   serverID,
+		OccurredAt: time.Now().UTC(),
+		Source:     source,
+		Actor:      actor,
+		Payload:    json.RawMessage(raw),
+	})
+	if err != nil {
+		h.bridgeLogger.Warn("插件事件投递失败", "event", eventType, "server", serverID, "error", err)
+		return
+	}
+	if result.Delivered > 0 && len(result.Errors) > 0 {
+		h.bridgeLogger.Warn("插件事件处理器失败", "event", eventType, "server", serverID, "errors", len(result.Errors))
 	}
 }

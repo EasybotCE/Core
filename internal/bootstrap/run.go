@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -138,19 +139,31 @@ func Run() (code int) {
 	renderer := rendering.NewChromiumRenderer(rendering.ChromiumConfig{})
 	defer renderer.Close()
 	pluginRepo := &plugin.FileRepository{Path: filepath.Join(assetDir, "plugins.json")}
-	pluginManager, err := plugin.NewManager(filepath.Join(assetDir, "plugins"), pluginRepo, plugin.NewGojaRuntime(2*time.Second, plugin.SlogAdapter{Logger: logs.New("plugin")}), nil, db)
+	pluginDataRoot := filepath.Join(assetDir, "plugin-data")
+	hostFactory := func(pluginID, serverID string, _ []string, config json.RawMessage) plugin.Host {
+		configAPI, storageAPI, err := plugin.NewHostData(pluginDataRoot, pluginID, serverID, config)
+		if err != nil {
+			logger.Error("插件数据目录初始化失败", "plugin", pluginID, "server", serverID, "error", err)
+			return plugin.Host{}
+		}
+		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New("plugin")}}
+	}
+	pluginManager, err := plugin.NewManager(filepath.Join(assetDir, "plugins"), pluginRepo, plugin.NewGojaRuntime(2*time.Second, plugin.SlogAdapter{Logger: logs.New("plugin")}), hostFactory, db)
 	if err != nil {
 		logger.Error("插件管理器初始化失败", "error", err)
 		return 1
 	}
+	defer pluginManager.Close()
 	if err := pluginManager.StartEnabled(ctx); err != nil {
 		logger.Error("插件恢复启动失败", "error", err)
 	}
 	handlers := events.New(ctx, db, application.NewBindings(db), logs.New("adapter"), bridgeLogger)
 	handlers.SetSocialPipeline(events.NewSocialPipeline(db), nil)
+	handlers.SetExtensionPublisher(pluginManager.Events())
 	adapters := onebot11.NewManager(ctx, db, handlers.OnSocialEvent)
 	adapters.SetLogger(logs.New("adapter"))
 	commands := application.NewCommands(db, adapters, logs.New("commands"))
+	commands.SetExtensionPublisher(pluginManager.Events())
 	commands.SetImageExecutor(application.NewTemplateCommandExecutor(templateService, renderer, application.NewAdapters(db, adapters, logs.New("adapter"))))
 	handlers.SetSocialProcessor(func(e onebot11.Event) error { return commands.Handle(ctx, e) })
 	adapters.SetProcessor(handlers.ProcessSocialEvent)

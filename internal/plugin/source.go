@@ -25,10 +25,11 @@ const (
 )
 
 type Source struct {
-	Path   string
-	Reader io.Reader
-	Name   string
-	Kind   SourceKind
+	Path    string
+	Reader  io.Reader
+	Name    string
+	Kind    SourceKind
+	Upgrade bool
 }
 
 type InstallLimits struct {
@@ -64,12 +65,23 @@ func stageSource(ctx context.Context, src Source, tmp string, limits InstallLimi
 	if err := os.MkdirAll(tmp, 0700); err != nil {
 		return stagedSource{}, err
 	}
+	work, err := os.MkdirTemp(tmp, "source-")
+	if err != nil {
+		return stagedSource{}, err
+	}
+	complete := false
+	defer func() {
+		if !complete {
+			_ = os.RemoveAll(work)
+		}
+	}()
+	tmp = work
 	kind := src.Kind
 	if kind == "" {
 		kind = SourceAuto
 	}
 	path := src.Path
-	var cleanup func() = func() {}
+	var cleanup func() = func() { _ = os.RemoveAll(work) }
 	if src.Reader != nil {
 		name := filepath.Base(src.Name)
 		if name == "." || name == "" {
@@ -202,6 +214,7 @@ func stageSource(ctx context.Context, src Source, tmp string, limits InstallLimi
 		return stagedSource{}, errors.New("entry exceeds file limit")
 	}
 	staged.manifest = m
+	complete = true
 	return staged, nil
 }
 
