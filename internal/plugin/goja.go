@@ -121,7 +121,7 @@ func readPluginModule(root, name string) ([]byte, error) {
 	}
 	relative, err := filepath.Rel(root, filepath.Clean(candidate))
 	if err != nil || !filepath.IsLocal(relative) {
-		return nil, errors.New("plugin module path escapes its installation")
+		return nil, fmt.Errorf("plugin module path escapes its installation: root=%q name=%q rel=%q err=%v", root, name, relative, err)
 	}
 	assetRoot, err := os.OpenRoot(root)
 	if err != nil {
