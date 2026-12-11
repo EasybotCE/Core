@@ -95,6 +95,21 @@ func (r *ChromiumRenderer) acquire(ctx context.Context) error {
 	}
 }
 func (r *ChromiumRenderer) release() { <-r.sem }
+
+// execOptions builds the shared browser flags. Supplying an explicit profile
+// directory keeps chromedp from creating a runner directory under the system
+// temp path, which may be unwritable for the browser process.
+func (r *ChromiumRenderer) execOptions(path string) ([]chromedp.ExecAllocatorOption, error) {
+	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
+	opts = append(opts, chromedp.ExecPath(path), chromedp.Flag("disable-gpu", true), chromedp.Flag("disable-extensions", true))
+	if r.cfg.UserDataDir != "" {
+		if err := os.MkdirAll(r.cfg.UserDataDir, 0700); err != nil {
+			return nil, fmt.Errorf("create Chromium profile directory: %w", err)
+		}
+		opts = append(opts, chromedp.UserDataDir(r.cfg.UserDataDir))
+	}
+	return opts, nil
+}
 func (r *ChromiumRenderer) allocator() (context.Context, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -108,13 +123,9 @@ func (r *ChromiumRenderer) allocator() (context.Context, error) {
 	if path == "" {
 		return nil, ErrUnavailable
 	}
-	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
-	opts = append(opts, chromedp.ExecPath(path), chromedp.Flag("disable-gpu", true), chromedp.Flag("disable-extensions", true))
-	if r.cfg.UserDataDir != "" {
-		if err := os.MkdirAll(r.cfg.UserDataDir, 0700); err != nil {
-			return nil, fmt.Errorf("create Chromium profile directory: %w", err)
-		}
-		opts = append(opts, chromedp.UserDataDir(r.cfg.UserDataDir))
+	opts, err := r.execOptions(path)
+	if err != nil {
+		return nil, err
 	}
 	allocator, cancel := chromedp.NewExecAllocator(context.Background(), opts...)
 	browser, cancelBrowser := chromedp.NewContext(allocator)
@@ -405,10 +416,14 @@ func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 		r.setStatus(st)
 		return st
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
-	opts = append(opts, chromedp.ExecPath(path), chromedp.Flag("disable-gpu", true))
+	opts, err := r.execOptions(path)
+	if err != nil {
+		st.Error = err.Error()
+		r.setStatus(st)
+		return st
+	}
 	alloc, cancelAlloc := chromedp.NewExecAllocator(probeCtx, opts...)
 	defer cancelAlloc()
 	page, cancelPage := chromedp.NewContext(alloc)

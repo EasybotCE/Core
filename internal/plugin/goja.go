@@ -61,6 +61,9 @@ func (g *GojaRuntime) Start(ctx context.Context, manifest Manifest, entry string
 	if err != nil {
 		return nil, err
 	}
+	if resolvedRoot, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
+		root = resolvedRoot
+	}
 	loader := func(name string) ([]byte, error) { return readPluginModule(root, name) }
 	// Source maps use the same restricted loader, including maps requested by eval.
 	vm := goja.New()
@@ -119,11 +122,29 @@ func readPluginModule(root, name string) ([]byte, error) {
 	if !filepath.IsAbs(candidate) {
 		candidate = filepath.Join(root, candidate)
 	}
-	relative, err := filepath.Rel(root, filepath.Clean(candidate))
-	if err != nil || !filepath.IsLocal(relative) {
-		return nil, fmt.Errorf("plugin module path escapes its installation: root=%q name=%q rel=%q err=%v", root, name, relative, err)
+	candidate, err := filepath.Abs(filepath.Clean(candidate))
+	if err != nil {
+		return nil, err
 	}
-	assetRoot, err := os.OpenRoot(root)
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	// Windows may expose the same directory through an 8.3 path and a long
+	// path. Canonicalize both before the boundary comparison; otherwise valid
+	// local require() calls are incorrectly treated as escaping the plugin.
+	canonicalCandidate, err := filepath.EvalSymlinks(candidate)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, require.ModuleFileDoesNotExistError
+	}
+	if err != nil {
+		return nil, err
+	}
+	relative, err := filepath.Rel(canonicalRoot, canonicalCandidate)
+	if err != nil || !filepath.IsLocal(relative) {
+		return nil, fmt.Errorf("plugin module path escapes its installation: root=%q name=%q rel=%q err=%v", canonicalRoot, name, relative, err)
+	}
+	assetRoot, err := os.OpenRoot(canonicalRoot)
 	if err != nil {
 		return nil, err
 	}
