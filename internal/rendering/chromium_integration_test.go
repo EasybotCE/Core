@@ -14,6 +14,10 @@ import (
 // EASYBOT_CHROMIUM_PROFILE optionally points Chromium at a writable profile
 // directory, which is required on hosts whose system temp directory is not
 // writable for the browser process.
+//
+// EASYBOT_CHROMIUM_NO_SANDBOX=1 disables the browser sandbox for hosts where the
+// sandboxed renderer cannot start and the DevTools socket never becomes
+// reachable. It stays opt-in so the default renderer keeps the sandbox.
 func TestChromiumRenderIntegration(t *testing.T) {
 	executable := os.Getenv("EASYBOT_CHROMIUM")
 	if executable == "" {
@@ -34,6 +38,7 @@ func TestChromiumRenderIntegration(t *testing.T) {
 		DefaultTimeout: 20 * time.Second,
 		UserDataDir:    profile,
 		ArtifactDir:    filepath.Join(root, "artifacts"),
+		NoSandbox:      os.Getenv("EASYBOT_CHROMIUM_NO_SANDBOX") == "1",
 	})
 	defer renderer.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -50,6 +55,8 @@ func TestChromiumRenderIntegration(t *testing.T) {
 		Height:        180,
 		AllowNoServer: true,
 		Timeout:       20 * time.Second,
+		TemplateID:    "integration",
+		ItemKey:       "index.html",
 	})
 	if err != nil {
 		t.Fatalf("render failed: %v", err)

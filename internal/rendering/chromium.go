@@ -35,6 +35,11 @@ type ChromiumConfig struct {
 	// ArtifactDir stores rendered PNGs for short-lived diagnostic retrieval.
 	ArtifactDir string
 	JobTTL      time.Duration
+	// NoSandbox disables the browser process sandbox. Some restricted Windows
+	// or container environments cannot start the sandboxed renderer, so the
+	// browser starts but its DevTools websocket never becomes reachable. This is
+	// opt-in: the default keeps the sandbox enabled.
+	NoSandbox bool
 }
 type ChromiumRenderer struct {
 	cfg         ChromiumConfig
@@ -98,10 +103,17 @@ func (r *ChromiumRenderer) release() { <-r.sem }
 
 // execOptions builds the shared browser flags. Supplying an explicit profile
 // directory keeps chromedp from creating a runner directory under the system
-// temp path, which may be unwritable for the browser process.
+// temp path, which may be unwritable for the browser process. On Windows, the
+// crash reporter must be disabled so the browser never touches the desktop user's
+// default Edge/Chrome profile; an already-running desktop instance would then
+// also conflict with the renderer's profile lock.
 func (r *ChromiumRenderer) execOptions(path string) ([]chromedp.ExecAllocatorOption, error) {
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	opts = append(opts, chromedp.ExecPath(path), chromedp.Flag("disable-gpu", true), chromedp.Flag("disable-extensions", true))
+	opts = append(opts, chromedp.Flag("disable-crash-reporter", true), chromedp.Flag("no-crash-upload", true))
+	if r.cfg.NoSandbox {
+		opts = append(opts, chromedp.Flag("no-sandbox", true))
+	}
 	if r.cfg.UserDataDir != "" {
 		if err := os.MkdirAll(r.cfg.UserDataDir, 0700); err != nil {
 			return nil, fmt.Errorf("create Chromium profile directory: %w", err)
