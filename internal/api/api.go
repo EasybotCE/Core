@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -69,6 +70,33 @@ type ManagedResource struct {
 	Description string `json:"description,omitempty"`
 	Status      string `json:"status,omitempty"`
 	Enabled     bool   `json:"enabled,omitempty"`
+}
+
+// TemplateResource is the template detail view. It includes the child items so
+// the console can offer sub-template selection without a second request.
+type TemplateResource struct {
+	ManagedResource
+	SchemaVersion int             `json:"schemaVersion"`
+	Items         []template.Item `json:"items"`
+	InstalledAt   time.Time       `json:"installedAt"`
+	UpdatedAt     time.Time       `json:"updatedAt"`
+	InstallDir    string          `json:"installDir,omitempty"`
+}
+
+// PluginResource is the plugin detail view. Declared permissions are only a
+// declaration; each server binding grants the effective subset.
+type PluginResource struct {
+	ManagedResource
+	SchemaVersion int                 `json:"schemaVersion"`
+	APIVersion    int                 `json:"apiVersion"`
+	Entry         string              `json:"entry"`
+	Dependencies  []plugin.Dependency `json:"dependencies"`
+	Permissions   []string            `json:"permissions"`
+	ConfigSchema  json.RawMessage     `json:"configSchema,omitempty"`
+	InstallDir    string              `json:"installDir,omitempty"`
+	Error         string              `json:"error,omitempty"`
+	InstalledAt   time.Time           `json:"installedAt"`
+	UpdatedAt     time.Time           `json:"updatedAt"`
 }
 
 type ManagerOptions struct {

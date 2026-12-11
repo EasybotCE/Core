@@ -27,6 +27,8 @@ func (s *server) registerExtensionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/templates/{templateId}", s.deleteTemplate)
 	mux.HandleFunc("POST /api/v1/templates/{templateId}/reload", s.reloadTemplate)
 	mux.HandleFunc("POST /api/v1/templates/{templateId}/items/{itemKey}/preview", s.previewTemplate)
+	mux.HandleFunc("GET /api/v1/render-jobs/{renderId}", s.getRenderJob)
+	mux.HandleFunc("GET /api/v1/render-jobs/{renderId}/image", s.getRenderJobImage)
 	mux.HandleFunc("GET /api/v1/plugins", s.listPlugins)
 	mux.HandleFunc("POST /api/v1/plugins/import", s.importPlugin)
 	mux.HandleFunc("GET /api/v1/plugins/{pluginId}", s.getPlugin)
@@ -64,7 +66,7 @@ func (s *server) listTemplates(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]ManagedResource, 0, len(items))
 	for _, v := range items {
-		out = append(out, templateView(v))
+		out = append(out, templateView(v).ManagedResource)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -80,8 +82,19 @@ func (s *server) getTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, templateView(v))
 }
-func templateView(v template.Installed) ManagedResource {
-	return ManagedResource{ID: v.Manifest.ID, Name: v.Manifest.Name, Version: v.Manifest.Version, Author: v.Manifest.Author, Description: v.Manifest.Description, Status: "installed"}
+func templateView(v template.Installed) TemplateResource {
+	items := v.Manifest.Items
+	if items == nil {
+		items = []template.Item{}
+	}
+	return TemplateResource{
+		ManagedResource: ManagedResource{ID: v.Manifest.ID, Name: v.Manifest.Name, Version: v.Manifest.Version, Author: v.Manifest.Author, Description: v.Manifest.Description, Status: "installed", Enabled: true},
+		SchemaVersion:   v.Manifest.SchemaVersion,
+		Items:           items,
+		InstalledAt:     v.InstalledAt,
+		UpdatedAt:       v.UpdatedAt,
+		InstallDir:      v.Root,
+	}
 }
 func (s *server) importTemplate(w http.ResponseWriter, r *http.Request) {
 	if s.templates == nil {
@@ -205,7 +218,50 @@ func (s *server) previewTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "no-store")
+	if result.JobID != "" {
+		// The render id lets the console correlate a preview with its logs and
+		// failed requests without re-rendering.
+		w.Header().Set("X-Easybot-Render-Id", result.JobID)
+	}
 	_, _ = w.Write(result.PNG)
+}
+
+// renderJobs resolves the optional job store so diagnostics endpoints stay
+// available only when the configured renderer exposes them.
+func (s *server) renderJobs() rendering.JobStore {
+	if provider, ok := s.renderer.(interface{ Jobs() rendering.JobStore }); ok {
+		return provider.Jobs()
+	}
+	return nil
+}
+func (s *server) getRenderJob(w http.ResponseWriter, r *http.Request) {
+	jobs := s.renderJobs()
+	if jobs == nil {
+		managerUnavailable(w, "render job store")
+		return
+	}
+	job, err := jobs.GetJob(r.Context(), r.PathValue("renderId"))
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+func (s *server) getRenderJobImage(w http.ResponseWriter, r *http.Request) {
+	jobs := s.renderJobs()
+	if jobs == nil {
+		managerUnavailable(w, "render job store")
+		return
+	}
+	image, err := jobs.OpenJobImage(r.Context(), r.PathValue("renderId"))
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	defer image.Close()
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.Copy(w, io.LimitReader(image, 64<<20))
 }
 func (s *server) serverTemplates(w http.ResponseWriter, r *http.Request) {
 	if s.templates == nil {
@@ -355,10 +411,12 @@ func (s *server) pluginEvents(w http.ResponseWriter, r *http.Request) {
 		managerUnavailable(w, "plugin event bus")
 		return
 	}
-	var out []plugin.Subscription
-	for _, sub := range manager.Events().Subscriptions() {
-		if sub.PluginID == r.PathValue("pluginId") {
-			out = append(out, sub)
+	// SubscriptionInfo omits handler functions so the API never tries to
+	// serialize runtime callbacks.
+	out := []plugin.SubscriptionInfo{}
+	for _, info := range manager.Events().SubscriptionInfos() {
+		if info.PluginID == r.PathValue("pluginId") {
+			out = append(out, info)
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -453,7 +511,7 @@ func (s *server) listPlugins(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]ManagedResource, 0, len(items))
 	for _, v := range items {
-		out = append(out, pluginView(v))
+		out = append(out, pluginView(v).ManagedResource)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -469,8 +527,29 @@ func (s *server) getPlugin(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, pluginView(v))
 }
-func pluginView(v plugin.Installation) ManagedResource {
-	return ManagedResource{ID: v.Manifest.ID, Name: v.Manifest.Name, Version: v.Manifest.Version, Author: v.Manifest.Author, Description: v.Manifest.Description, Status: string(v.Status), Enabled: v.Status == plugin.StatusEnabled}
+func pluginView(v plugin.Installation) PluginResource {
+	dependencies := v.Manifest.Dependencies
+	if dependencies == nil {
+		dependencies = []plugin.Dependency{}
+	}
+	permissions := v.Manifest.Permissions
+	if permissions == nil {
+		permissions = []string{}
+	}
+	status := string(v.Status)
+	return PluginResource{
+		ManagedResource: ManagedResource{ID: v.Manifest.ID, Name: v.Manifest.Name, Version: v.Manifest.Version, Author: v.Manifest.Author, Description: v.Manifest.Description, Status: status, Enabled: v.Status == plugin.StatusEnabled},
+		SchemaVersion:   v.Manifest.SchemaVersion,
+		APIVersion:      v.Manifest.APIVersion,
+		Entry:           v.Manifest.Entry,
+		Dependencies:    dependencies,
+		Permissions:     permissions,
+		ConfigSchema:    v.Manifest.ConfigSchema,
+		InstallDir:      v.InstallDir,
+		Error:           v.Error,
+		InstalledAt:     v.InstalledAt,
+		UpdatedAt:       v.UpdatedAt,
+	}
 }
 func (s *server) enablePlugin(w http.ResponseWriter, r *http.Request) { s.pluginAction(w, r, "enable") }
 func (s *server) disablePlugin(w http.ResponseWriter, r *http.Request) {
@@ -518,7 +597,10 @@ func (s *server) importPlugin(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(filepath.Ext(h.Filename), ".zip") {
 		kind = plugin.SourceZip
 	}
-	v, err := s.plugins.Install(r.Context(), plugin.Source{Reader: f, Name: h.Filename, Kind: kind})
+	// Replacing an installed plugin always requires an explicit upgrade flag and
+	// a newer version; the install layer re-validates both.
+	upgrade := r.FormValue("upgrade") == "true" || r.FormValue("upgrade") == "1"
+	v, err := s.plugins.Install(r.Context(), plugin.Source{Reader: f, Name: h.Filename, Kind: kind, Upgrade: upgrade})
 	if err != nil {
 		managerError(w, err)
 		return

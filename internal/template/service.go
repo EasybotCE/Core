@@ -125,7 +125,7 @@ func (s *Service) Render(ctx context.Context, renderer rendering.Renderer, serve
 	if root != expected {
 		return rendering.RenderResult{}, fmt.Errorf("template root is outside asset directory")
 	}
-	return renderer.Render(ctx, rendering.RenderRequest{TemplateRoot: root, ItemPath: item.Path, Width: item.Width, Height: item.Height, AllowNoServer: item.NoServer, Context: renderContext})
+	return renderer.Render(ctx, rendering.RenderRequest{TemplateRoot: root, ItemPath: item.Path, Width: item.Width, Height: item.Height, AllowNoServer: item.NoServer, Context: renderContext, ServerID: serverID, TemplateID: templateID, ItemKey: itemKey})
 }
 func (s *Service) install(ctx context.Context, l Loaded) (Installed, error) {
 	s.mu.Lock()
