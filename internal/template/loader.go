@@ -96,6 +96,9 @@ func LoadDirectory(root string) (Loaded, error) {
 	if err := validateItems(result.Manifest, result.Files); err != nil {
 		return Loaded{}, err
 	}
+	if err := validateResources(result.Files); err != nil {
+		return Loaded{}, err
+	}
 	return result, nil
 }
 func LoadZIP(reader io.ReaderAt, size int64) (Loaded, error) {
@@ -172,6 +175,9 @@ func LoadZIP(reader io.ReaderAt, size int64) (Loaded, error) {
 		return Loaded{}, fmt.Errorf("manifest.json is required")
 	}
 	if err := validateItems(out.Manifest, out.Files); err != nil {
+		return Loaded{}, err
+	}
+	if err := validateResources(out.Files); err != nil {
 		return Loaded{}, err
 	}
 	return out, nil

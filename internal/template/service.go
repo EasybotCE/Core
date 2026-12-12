@@ -17,10 +17,29 @@ import (
 )
 
 type Installed struct {
-	Manifest    Manifest  `json:"manifest"`
-	Root        string    `json:"root"`
-	InstalledAt time.Time `json:"installedAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	Manifest    Manifest      `json:"manifest"`
+	Root        string        `json:"root"`
+	InstalledAt time.Time     `json:"installedAt"`
+	UpdatedAt   time.Time     `json:"updatedAt"`
+	Draft       *DraftVersion `json:"draft,omitempty"`
+	Versions    []Version     `json:"versions,omitempty"`
+}
+
+// DraftVersion is a staged template that is not yet live. Publishing it replaces
+// the current manifest and archives the previously published version.
+type DraftVersion struct {
+	Manifest  Manifest  `json:"manifest"`
+	Root      string    `json:"root"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Version is a previously published template kept for rollback. Content lives in
+// its own directory so a rollback is a rename rather than a re-import.
+type Version struct {
+	Version    string    `json:"version"`
+	Manifest   Manifest  `json:"manifest"`
+	Root       string    `json:"root"`
+	ArchivedAt time.Time `json:"archivedAt"`
 }
 type Binding struct {
 	ServerID   string         `json:"serverId"`
@@ -159,29 +178,46 @@ func (s *Service) install(ctx context.Context, l Loaded) (Installed, error) {
 		return Installed{}, err
 	}
 	old, _ := s.repo.Get(ctx, l.Manifest.ID)
-	backup := dest + ".old"
-	_ = os.RemoveAll(backup)
-	if _, e := os.Stat(dest); e == nil {
-		if err = os.Rename(dest, backup); err != nil {
-			return Installed{}, err
-		}
-	}
-	if err = os.Rename(tmp, dest); err != nil {
-		_ = os.Rename(backup, dest)
-		return Installed{}, err
-	}
 	now := time.Now().UTC()
 	created := old.InstalledAt
 	if created.IsZero() {
 		created = now
 	}
-	item := Installed{Manifest: l.Manifest, Root: dest, InstalledAt: created, UpdatedAt: now}
-	if err = s.repo.Save(ctx, item); err != nil {
-		_ = os.RemoveAll(dest)
-		_ = os.Rename(backup, dest)
+	item := Installed{Manifest: l.Manifest, Root: dest, InstalledAt: created, UpdatedAt: now, Versions: old.Versions, Draft: old.Draft}
+
+	// Republishing over an existing template archives the outgoing version so it
+	// can be rolled back. The archive is a rename, not a copy.
+	archiveRoot := ""
+	hadCurrent := false
+	if _, e := os.Stat(dest); e == nil {
+		hadCurrent = true
+		archiveRoot = filepath.Join(s.root, versionDirName(l.Manifest.ID, old.Manifest.Version))
+		_ = os.RemoveAll(archiveRoot)
+		if err = os.Rename(dest, archiveRoot); err != nil {
+			return Installed{}, err
+		}
+	}
+	if err = os.Rename(tmp, dest); err != nil {
+		if hadCurrent {
+			_ = os.Rename(archiveRoot, dest)
+		}
 		return Installed{}, err
 	}
-	_ = os.RemoveAll(backup)
+	if hadCurrent {
+		versions := append(append([]Version(nil), old.Versions...), Version{Version: old.Manifest.Version, Manifest: old.Manifest, Root: archiveRoot, ArchivedAt: now})
+		pruned, removed := pruneVersions(versions, maxTemplateVersions)
+		item.Versions = pruned
+		for _, root := range removed {
+			_ = os.RemoveAll(root)
+		}
+	}
+	if err = s.repo.Save(ctx, item); err != nil {
+		_ = os.RemoveAll(dest)
+		if hadCurrent {
+			_ = os.Rename(archiveRoot, dest)
+		}
+		return Installed{}, err
+	}
 	return item, nil
 }
 func (s *Service) Delete(ctx context.Context, id string) error {
@@ -202,6 +238,16 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.repo.Delete(ctx, id); err != nil {
 		_ = os.Rename(trash, dest)
 		return err
+	}
+	// Remove auxiliary content (staged draft and archived versions) once the
+	// registry entry is gone. A failure here must not resurrect the template.
+	if item.Draft != nil && item.Draft.Root != "" {
+		_ = os.RemoveAll(item.Draft.Root)
+	}
+	for _, version := range item.Versions {
+		if version.Root != "" {
+			_ = os.RemoveAll(version.Root)
+		}
 	}
 	if err := os.RemoveAll(trash); err != nil {
 		// Restore metadata and files if physical cleanup failed, keeping deletion atomic.

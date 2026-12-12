@@ -142,3 +142,13 @@ func (s *Store) Count(ctx context.Context, kind string) (int, error) {
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM records WHERE kind=?`), kind).Scan(&count)
 	return count, err
 }
+
+// ServerName returns the display name of one server record. Render context uses
+// it so templates can show a human-readable server name instead of a raw ID.
+func (s *Store) ServerName(ctx context.Context, serverID string) (string, error) {
+	record, err := s.Get(ctx, "servers", serverID)
+	if err != nil {
+		return "", err
+	}
+	return record.Name, nil
+}

@@ -27,6 +27,11 @@ func (s *server) registerExtensionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/templates/{templateId}", s.deleteTemplate)
 	mux.HandleFunc("POST /api/v1/templates/{templateId}/reload", s.reloadTemplate)
 	mux.HandleFunc("POST /api/v1/templates/{templateId}/items/{itemKey}/preview", s.previewTemplate)
+	mux.HandleFunc("POST /api/v1/templates/{templateId}/draft", s.saveTemplateDraft)
+	mux.HandleFunc("POST /api/v1/templates/{templateId}/draft/publish", s.publishTemplateDraft)
+	mux.HandleFunc("DELETE /api/v1/templates/{templateId}/draft", s.discardTemplateDraft)
+	mux.HandleFunc("GET /api/v1/templates/{templateId}/versions", s.listTemplateVersions)
+	mux.HandleFunc("POST /api/v1/templates/{templateId}/versions/{version}/rollback", s.rollbackTemplate)
 	mux.HandleFunc("GET /api/v1/render-jobs/{renderId}", s.getRenderJob)
 	mux.HandleFunc("GET /api/v1/render-jobs/{renderId}/image", s.getRenderJobImage)
 	mux.HandleFunc("GET /api/v1/plugins", s.listPlugins)
@@ -262,6 +267,99 @@ func (s *server) getRenderJobImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.Copy(w, io.LimitReader(image, 64<<20))
+}
+
+// readTemplateZIP enforces the same archive limits for the draft upload path as
+// for a first install.
+func readTemplateZIP(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "ZIP file is required and must be at most 64 MiB"})
+		return nil, false
+	}
+	f, h, err := r.FormFile("file")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "ZIP file is required"})
+		return nil, false
+	}
+	defer f.Close()
+	if !strings.EqualFold(filepath.Ext(h.Filename), ".zip") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "only ZIP template imports are supported"})
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (64<<20)+1))
+	if err != nil || len(data) > 64<<20 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "ZIP exceeds size limit"})
+		return nil, false
+	}
+	return data, true
+}
+
+func (s *server) saveTemplateDraft(w http.ResponseWriter, r *http.Request) {
+	if s.templates == nil {
+		managerUnavailable(w, "template manager")
+		return
+	}
+	data, ok := readTemplateZIP(w, r)
+	if !ok {
+		return
+	}
+	installed, err := s.templates.SaveDraftZIP(r.Context(), bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, templateView(installed))
+}
+func (s *server) publishTemplateDraft(w http.ResponseWriter, r *http.Request) {
+	if s.templates == nil {
+		managerUnavailable(w, "template manager")
+		return
+	}
+	installed, err := s.templates.PublishDraft(r.Context(), r.PathValue("templateId"))
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, templateView(installed))
+}
+func (s *server) discardTemplateDraft(w http.ResponseWriter, r *http.Request) {
+	if s.templates == nil {
+		managerUnavailable(w, "template manager")
+		return
+	}
+	if err := s.templates.DiscardDraft(r.Context(), r.PathValue("templateId")); err != nil {
+		managerError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+func (s *server) listTemplateVersions(w http.ResponseWriter, r *http.Request) {
+	if s.templates == nil {
+		managerUnavailable(w, "template manager")
+		return
+	}
+	versions, err := s.templates.ListVersions(r.Context(), r.PathValue("templateId"))
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	if versions == nil {
+		versions = []template.Version{}
+	}
+	writeJSON(w, http.StatusOK, versions)
+}
+func (s *server) rollbackTemplate(w http.ResponseWriter, r *http.Request) {
+	if s.templates == nil {
+		managerUnavailable(w, "template manager")
+		return
+	}
+	installed, err := s.templates.Rollback(r.Context(), r.PathValue("templateId"), r.PathValue("version"))
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, templateView(installed))
 }
 func (s *server) serverTemplates(w http.ResponseWriter, r *http.Request) {
 	if s.templates == nil {

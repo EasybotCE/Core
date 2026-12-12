@@ -333,6 +333,23 @@ func (s *Store) SocialAccountForPlayer(ctx context.Context, serverID, playerUUID
 	return b, err
 }
 
+// ServerPlayerBindingForAccount resolves the Minecraft player bound to one
+// social account on one server. It returns bound=false when the account has no
+// binding there, so template context can distinguish "not bound" from "bound".
+func (s *Store) ServerPlayerBindingForAccount(ctx context.Context, serverID, platformType, accountID string) (playerUUID, playerName string, bound bool, err error) {
+	if serverID == "" || accountID == "" {
+		return "", "", false, nil
+	}
+	err = s.db.QueryRowContext(ctx, s.query(`SELECT player_uuid, display_name FROM player_bindings WHERE server_id=? AND platform_type=? AND account_id=? ORDER BY bound_at,id LIMIT 1`), serverID, platformType, accountID).Scan(&playerUUID, &playerName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	return playerUUID, playerName, true, nil
+}
+
 // MaxPlayersPerAccount 读取管理员配置的单账号可绑定玩家上限。
 // 迁移会写入种子行；即使行缺失也回落到默认值，避免旧库或手工清理后报错。
 func (s *Store) MaxPlayersPerAccount(ctx context.Context) (int, error) {

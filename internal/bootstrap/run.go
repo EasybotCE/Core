@@ -162,20 +162,26 @@ func Run() (code int) {
 	handlers.SetExtensionPublisher(pluginManager.Events())
 	adapters := onebot11.NewManager(ctx, db, handlers.OnSocialEvent)
 	adapters.SetLogger(logs.New("adapter"))
-	commands := application.NewCommands(db, adapters, logs.New("commands"))
-	commands.SetExtensionPublisher(pluginManager.Events())
-	commands.SetImageExecutor(application.NewTemplateCommandExecutor(templateService, renderer, application.NewAdapters(db, adapters, logs.New("adapter"))))
-	handlers.SetSocialProcessor(func(e onebot11.Event) error { return commands.Handle(ctx, e) })
-	adapters.SetProcessor(handlers.ProcessSocialEvent)
 	bridges := bridge.NewManager(db, bridgeLogger, handlers.BridgeCallbacks())
 	defer bridges.Close()
+	bridgeInfo := application.NewBridgeListener(bridgeListener.Addr().String(), settings.BridgeCertificate != "")
+	// Render context reads the server name, the triggering account's binding and
+	// the online player list. The player list comes from a bridge snapshot and is
+	// best-effort, so a disconnected server still renders a template.
+	snapshots := application.NewBridgeSnapshots(db, bridges, bridgeInfo)
+	renderContext := application.StoreRenderContextProvider{Store: db, Players: application.SnapshotPlayerList{Snapshots: snapshots}}
+	commands := application.NewCommands(db, adapters, logs.New("commands"))
+	commands.SetExtensionPublisher(pluginManager.Events())
+	commands.SetImageExecutor(application.NewTemplateCommandExecutor(templateService, renderer, application.NewAdapters(db, adapters, logs.New("adapter")), renderContext))
+	handlers.SetSocialProcessor(func(e onebot11.Event) error { return commands.Handle(ctx, e) })
+	adapters.SetProcessor(handlers.ProcessSocialEvent)
 	handlers.Connect(adapters, bridge.NewRouter(db, bridges, adapters, bridgeLogger))
 	if err := adapters.StartEnabled(ctx); err != nil {
 		logger.Error("适配器初始化失败", "error", err)
 	} else if count := adapters.RuntimeCount(); count > 0 {
 		logger.Info(fmt.Sprintf("已初始化 %d 个适配器实例", count))
 	}
-	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, application.NewBridgeListener(bridgeListener.Addr().String(), settings.BridgeCertificate != ""), api.ManagerOptions{Templates: templateService, Renderer: renderer, Plugins: pluginManager}, writer)
+	apiHandler := api.NewForListenerWithManagers(db, logs.New("api"), logs, adapters, bridges, listener.Addr().String(), settings.Password, admin.ID, bridgeInfo, api.ManagerOptions{Templates: templateService, Renderer: renderer, Plugins: pluginManager}, writer)
 	server := &http.Server{
 		Addr:              address,
 		Handler:           webui.New(apiHandler),
