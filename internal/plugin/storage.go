@@ -153,6 +153,10 @@ type Host struct {
 	HTTP         HTTPAPI
 	UI           *UIRegistry
 	Events       *EventBus
+	Commands     *CommandRegistry
+	Player       PlayerAPI
+	Binding      BindingAPI
+	Query        QueryAPI
 }
 type Logger interface{ Log(level, message string) }
 type ConfigAPI interface {
@@ -180,19 +184,20 @@ type runningInstance struct {
 	stop               func()
 }
 type Manager struct {
-	root    string
-	repo    Repository
-	runtime Runtime
-	host    HostFactory
-	servers ServerRepository
-	limits  InstallLimits
-	opMu    sync.Mutex // Serializes lifecycle and durable state transitions.
-	mu      sync.Mutex // Protects only short reads and publication of state/instances.
-	state   State
-	running map[string]*runningInstance
-	events  *EventBus
-	ui      *UIRegistry
-	closed  bool
+	root     string
+	repo     Repository
+	runtime  Runtime
+	host     HostFactory
+	servers  ServerRepository
+	limits   InstallLimits
+	opMu     sync.Mutex // Serializes lifecycle and durable state transitions.
+	mu       sync.Mutex // Protects only short reads and publication of state/instances.
+	state    State
+	running  map[string]*runningInstance
+	events   *EventBus
+	ui       *UIRegistry
+	commands *CommandRegistry
+	closed   bool
 }
 
 func NewManager(root string, repo Repository, runtime Runtime, host HostFactory, servers ...ServerRepository) (*Manager, error) {
@@ -216,7 +221,7 @@ func NewManager(root string, repo Repository, runtime Runtime, host HostFactory,
 	if state.Bindings == nil {
 		state.Bindings = map[string]Binding{}
 	}
-	m := &Manager{root: root, repo: repo, runtime: runtime, host: host, state: state, running: map[string]*runningInstance{}, events: NewEventBus(), ui: NewUIRegistry()}
+	m := &Manager{root: root, repo: repo, runtime: runtime, host: host, state: state, running: map[string]*runningInstance{}, events: NewEventBus(), ui: NewUIRegistry(), commands: NewCommandRegistry()}
 	if len(servers) > 0 {
 		m.servers = servers[0]
 	}
@@ -470,9 +475,32 @@ func (m *Manager) Enable(ctx context.Context, id string) error {
 	next.Installations[id] = item
 	return m.commit(ctx, next)
 }
+
+// EnableForServer starts one plugin instance for a server. It re-enables the
+// binding when the caller already holds an explicit grant, so an operator can
+// restart a plugin that was isolated by the failure circuit breaker without
+// re-entering the whole grant form.
 func (m *Manager) EnableForServer(ctx context.Context, serverID, id string) error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	if err := m.usable(); err != nil {
+		return err
+	}
+	previous := m.snapshot()
+	binding, ok := previous.Bindings[bindingKey(serverID, id)]
+	if !ok {
+		return errors.New("plugin is not bound to this server")
+	}
+	if !binding.Enabled || binding.Status == StatusFailed {
+		next := cloneState(previous)
+		binding.Enabled = true
+		binding.Error = ""
+		binding.UpdatedAt = time.Now().UTC()
+		next.Bindings[bindingKey(serverID, id)] = binding
+		if err := m.commit(ctx, next); err != nil {
+			return err
+		}
+	}
 	return m.start(ctx, serverID, id)
 }
 
@@ -532,6 +560,7 @@ func (m *Manager) start(ctx context.Context, serverID, id string) error {
 		host.Permissions = permissionSet(permissions)
 		host.Events = m.events
 		host.UI = m.ui
+		host.Commands = m.commands
 		host.OnFailure = func(failure error) { go m.runtimeFailed(instance, failure) }
 		stop, startErr := m.runtime.Start(ctx, item.Manifest, filepath.Join(item.InstallDir, item.Manifest.Entry), host)
 		if startErr != nil {
@@ -576,6 +605,7 @@ func (m *Manager) stopInstance(instance *runningInstance) {
 	m.mu.Unlock()
 	m.events.UnsubscribePluginServer(instance.pluginID, instance.serverID)
 	m.ui.UnregisterPluginServer(instance.pluginID, instance.serverID)
+	m.commands.UnregisterPluginServer(instance.pluginID, instance.serverID)
 	if instance.stop != nil {
 		instance.stop()
 	}

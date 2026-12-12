@@ -35,6 +35,7 @@ type TemplateManager interface {
 	RemoveBinding(context.Context, string, string) error
 	Render(context.Context, rendering.Renderer, string, string, string, rendering.RenderContext) (rendering.RenderResult, error)
 	SaveDraftZIP(context.Context, io.ReaderAt, int64) (template.Installed, error)
+	SaveDesign(context.Context, template.Design) (template.Installed, error)
 	PublishDraft(context.Context, string) (template.Installed, error)
 	DiscardDraft(context.Context, string) error
 	ListVersions(context.Context, string) ([]template.Version, error)

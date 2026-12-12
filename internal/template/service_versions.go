@@ -261,6 +261,17 @@ func (s *Service) SaveDraftZIP(ctx context.Context, reader io.ReaderAt, size int
 	return s.SaveDraft(ctx, loaded)
 }
 
+// SaveDesign stages a visually authored design as a draft template. The design
+// is compiled through the same loader and validation path as an imported
+// archive, so a saved design cannot bypass resource or path checks.
+func (s *Service) SaveDesign(ctx context.Context, design Design) (Installed, error) {
+	loaded, err := CompileDesign(design)
+	if err != nil {
+		return Installed{}, err
+	}
+	return s.SaveDraft(ctx, loaded)
+}
+
 // ListVersions returns the archived versions available for rollback.
 func (s *Service) ListVersions(ctx context.Context, id string) ([]Version, error) {
 	item, err := s.repo.Get(ctx, id)

@@ -140,13 +140,16 @@ func Run() (code int) {
 	defer renderer.Close()
 	pluginRepo := &plugin.FileRepository{Path: filepath.Join(assetDir, "plugins.json")}
 	pluginDataRoot := filepath.Join(assetDir, "plugin-data")
+	// Plugin guest APIs are filled in once the bridge snapshot exists; the factory
+	// only reads them when a plugin instance actually starts.
+	var pluginBackend application.PluginHostBackend
 	hostFactory := func(pluginID, serverID string, _ []string, config json.RawMessage) plugin.Host {
 		configAPI, storageAPI, err := plugin.NewHostData(pluginDataRoot, pluginID, serverID, config)
 		if err != nil {
 			logger.Error("插件数据目录初始化失败", "plugin", pluginID, "server", serverID, "error", err)
 			return plugin.Host{}
 		}
-		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New("plugin")}}
+		return plugin.Host{Config: configAPI, Storage: storageAPI, Logger: plugin.SlogAdapter{Logger: logs.New("plugin")}, Player: pluginBackend.Player(), Binding: pluginBackend.Binding(), Query: pluginBackend.Query()}
 	}
 	pluginManager, err := plugin.NewManager(filepath.Join(assetDir, "plugins"), pluginRepo, plugin.NewGojaRuntime(2*time.Second, plugin.SlogAdapter{Logger: logs.New("plugin")}), hostFactory, db)
 	if err != nil {
@@ -154,9 +157,6 @@ func Run() (code int) {
 		return 1
 	}
 	defer pluginManager.Close()
-	if err := pluginManager.StartEnabled(ctx); err != nil {
-		logger.Error("插件恢复启动失败", "error", err)
-	}
 	handlers := events.New(ctx, db, application.NewBindings(db), logs.New("adapter"), bridgeLogger)
 	handlers.SetSocialPipeline(events.NewSocialPipeline(db), nil)
 	handlers.SetExtensionPublisher(pluginManager.Events())
@@ -170,8 +170,13 @@ func Run() (code int) {
 	// best-effort, so a disconnected server still renders a template.
 	snapshots := application.NewBridgeSnapshots(db, bridges, bridgeInfo)
 	renderContext := application.StoreRenderContextProvider{Store: db, Players: application.SnapshotPlayerList{Snapshots: snapshots}}
+	pluginBackend = application.PluginHostBackend{Store: db, Players: application.SnapshotPlayerList{Snapshots: snapshots}}
+	if err := pluginManager.StartEnabled(ctx); err != nil {
+		logger.Error("插件恢复启动失败", "error", err)
+	}
 	commands := application.NewCommands(db, adapters, logs.New("commands"))
 	commands.SetExtensionPublisher(pluginManager.Events())
+	commands.SetPluginCommands(pluginManager)
 	commands.SetImageExecutor(application.NewTemplateCommandExecutor(templateService, renderer, application.NewAdapters(db, adapters, logs.New("adapter")), renderContext))
 	handlers.SetSocialProcessor(func(e onebot11.Event) error { return commands.Handle(ctx, e) })
 	adapters.SetProcessor(handlers.ProcessSocialEvent)

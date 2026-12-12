@@ -96,6 +96,7 @@ type Commands struct {
 	sender     CommandSender
 	images     ImageTemplateExecutor
 	events     CommandEventPublisher
+	plugins    PluginCommandSource
 	logger     *slog.Logger
 	mu         sync.Mutex
 	cooldown   map[string]time.Time
@@ -506,6 +507,90 @@ func (s *Commands) Handle(ctx context.Context, e types.Event) error {
 	return nil
 }
 
+// PluginCommandSource supplies plugin-registered commands for one server and
+// executes them. A nil source, or a source returning an empty list, leaves the
+// database-owned command path unchanged.
+type PluginCommandSource interface {
+	PluginCommands(serverID string) []plugin.PluginCommandMeta
+	InvokePluginCommand(ctx context.Context, pluginID, serverID, id string, args []string) (any, error)
+}
+
+func (s *Commands) SetPluginCommands(source PluginCommandSource) { s.plugins = source }
+
+// matchPluginCommand applies the same prefix, match mode and keyword rules as
+// database-owned commands, keeping plugin commands indistinguishable to users.
+func matchPluginCommand(meta plugin.PluginCommandMeta, content string) ([]string, bool) {
+	text := strings.TrimSpace(content)
+	if len(text) > 8192 {
+		return nil, false
+	}
+	if meta.Match == "regex" {
+		re, err := regexp.Compile("^(?:" + meta.Keyword + ")$")
+		if err != nil {
+			return nil, false
+		}
+		matches := re.FindStringSubmatch(text)
+		if matches == nil {
+			return nil, false
+		}
+		return matches[1:], true
+	}
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return nil, false
+	}
+	if fields[0] != meta.Keyword && !includes(meta.Aliases, fields[0]) {
+		return nil, false
+	}
+	return fields[1:], true
+}
+
+// handlePluginCommands runs the first matching plugin command for a server. It
+// reports whether a command matched so the database path can be skipped.
+func (s *Commands) handlePluginCommands(ctx context.Context, serverID string, e types.Event) (bool, error) {
+	if s.plugins == nil || serverID == "" {
+		return false, nil
+	}
+	for _, meta := range s.plugins.PluginCommands(serverID) {
+		args, matched := matchPluginCommand(meta, e.Content)
+		if !matched {
+			continue
+		}
+		if meta.Permission == "admin" && e.SenderRole != "admin" && e.SenderRole != "owner" {
+			s.logger.Info("插件命令被拒绝", "plugin", meta.PluginID, "command", meta.ID, "reason", "permission_denied")
+			return true, nil
+		}
+		if meta.Permission == "owner" && e.SenderRole != "owner" {
+			s.logger.Info("插件命令被拒绝", "plugin", meta.PluginID, "command", meta.ID, "reason", "permission_denied")
+			return true, nil
+		}
+		s.publish(ctx, "command.before_execute", serverID, map[string]any{
+			"pluginId": meta.PluginID, "commandId": meta.ID, "args": args,
+			"adapterId": e.AdapterID, "peerType": e.MessageType, "peerId": e.PeerID, "actor": e.SenderID,
+		})
+		result, err := s.plugins.InvokePluginCommand(ctx, meta.PluginID, serverID, meta.ID, args)
+		state, reason := "accepted", "plugin_command_completed"
+		if err != nil {
+			state, reason = "failed", "plugin_command_failed"
+			s.logger.Warn("插件命令执行失败", "plugin", meta.PluginID, "command", meta.ID, "error", err)
+		}
+		s.publish(ctx, "command.after_execute", serverID, map[string]any{
+			"pluginId": meta.PluginID, "commandId": meta.ID, "state": state, "reason": reason, "result": result,
+		})
+		// Deliver a textual result when the plugin returns one; non-string
+		// results are suppressed to avoid leaking structured data into chat.
+		if text, ok := result.(string); ok && text != "" && s.sender != nil {
+			sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if sendErr := s.sendReply(sendCtx, e, text); sendErr != nil {
+				s.logger.Warn("插件命令回复发送失败", "plugin", meta.PluginID, "command", meta.ID, "error", sendErr)
+			}
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
 func (s *Commands) handleForServer(ctx context.Context, serverID string, e types.Event) error {
 	items, scopedEvent, err := s.candidatesForServer(ctx, serverID, e)
 	if err != nil {
@@ -513,6 +598,9 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 		return err
 	}
 	e = scopedEvent
+	if handled, err := s.handlePluginCommands(ctx, serverID, e); err != nil || handled {
+		return err
+	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	for _, item := range items {
 		d, c := s.inspect(ctx, item, e)

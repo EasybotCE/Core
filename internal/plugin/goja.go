@@ -325,6 +325,105 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			},
 		})
 	}
+	// Ungranted host APIs are installed as inert stubs rather than omitted or
+	// refusing with an error. A plugin that probes an optional capability must
+	// not crash at load time; the stub does nothing and the plugin can detect
+	// the limitation without a fatal exception.
+	if !host.Permissions["command"] {
+		_ = vm.Set("registerCommand", func(string, string, ...goja.Value) error { return nil })
+	}
+	if !host.Permissions["player"] {
+		_ = vm.Set("player", map[string]any{
+			"online":  func() (any, error) { return []any{}, nil },
+			"trigger": func(string, string) (any, error) { return nil, nil },
+		})
+	}
+	if !host.Permissions["binding"] {
+		_ = vm.Set("binding", map[string]any{
+			"isBound": func(string, string) (bool, error) { return false, nil },
+		})
+	}
+	if !host.Permissions["ui"] || host.UI == nil {
+		_ = vm.Set("registerPage", func(string, string, ...goja.Value) error { return nil })
+	}
+	if !host.Permissions["query"] {
+		_ = vm.Set("query", map[string]any{
+			"server": func(string) (any, error) { return nil, nil },
+		})
+	}
+	if host.Permissions["command"] && host.Commands != nil {
+		_ = vm.Set("registerCommand", func(id, keyword string, options map[string]goja.Value) error {
+			match := ""
+			if value, ok := options["match"]; ok {
+				match = value.String()
+			}
+			if match == "" {
+				match = "exact"
+			}
+			permission := ""
+			if value, ok := options["permission"]; ok {
+				permission = value.String()
+			}
+			handler, ok := goja.AssertFunction(options["handler"])
+			if !ok {
+				return errors.New("command handler is required")
+			}
+			var aliases []string
+			if aliasObj, ok := options["alias"].(*goja.Object); ok {
+				aliases = aliasObj.Keys()
+			}
+			return host.Commands.Register(PluginCommand{
+				PluginID: host.PluginID, ServerID: host.ServerID, ID: id, Keyword: keyword, Match: match, Aliases: aliases, Permission: permission,
+				Handler: func(ctx context.Context, args []string) (any, error) {
+					return g.invoke(instance, host, ctx, handler, map[string]any{"args": args})
+				},
+			})
+		})
+	}
+	if host.Permissions["player"] && host.Player != nil {
+		_ = vm.Set("player", map[string]any{
+			"online": func() (any, error) {
+				ctx := instance.callContext
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				return host.Player.Online(ctx, host.ServerID)
+			},
+			"trigger": func(platformType, accountID string) (any, error) {
+				ctx := instance.callContext
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				player, err := host.Player.Trigger(ctx, host.ServerID, platformType, accountID)
+				if err != nil || player == nil {
+					return nil, err
+				}
+				return player, nil
+			},
+		})
+	}
+	if host.Permissions["binding"] && host.Binding != nil {
+		_ = vm.Set("binding", map[string]any{
+			"isBound": func(platformType, accountID string) (bool, error) {
+				ctx := instance.callContext
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				return host.Binding.IsBound(ctx, host.ServerID, platformType, accountID)
+			},
+		})
+	}
+	if host.Permissions["query"] && host.Query != nil {
+		_ = vm.Set("query", map[string]any{
+			"server": func(key string) (any, error) {
+				ctx := instance.callContext
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				return host.Query.Query(ctx, host.ServerID, key)
+			},
+		})
+	}
 	if host.Permissions["ui"] && host.UI != nil {
 		_ = vm.Set("registerPage", func(id, title string, schema any, options map[string]goja.Value) error {
 			raw, err := json.Marshal(schema)
@@ -340,7 +439,9 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			}
 			if loader, ok := goja.AssertFunction(options["load"]); ok {
 				page.Load = func(ctx context.Context, req PageRequest) (any, error) {
-					return g.invoke(instance, host, ctx, loader, req)
+					// Guest code reads lowerCamelCase; Go structs export ToValue
+					// with their field names, so build the payload explicitly.
+					return g.invoke(instance, host, ctx, loader, map[string]any{"serverId": req.ServerID, "query": req.Query})
 				}
 			}
 			if actions, ok := options["actions"].(*goja.Object); ok {
@@ -350,7 +451,7 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 				for _, name := range actions.Keys() {
 					if callback, ok := goja.AssertFunction(actions.Get(name)); ok {
 						page.Actions[name] = func(ctx context.Context, req ActionRequest) (any, error) {
-							return g.invoke(instance, host, ctx, callback, req)
+							return g.invoke(instance, host, ctx, callback, map[string]any{"serverId": req.ServerID, "input": req.Input})
 						}
 					}
 				}

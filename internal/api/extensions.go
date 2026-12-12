@@ -27,6 +27,7 @@ func (s *server) registerExtensionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/templates/{templateId}", s.deleteTemplate)
 	mux.HandleFunc("POST /api/v1/templates/{templateId}/reload", s.reloadTemplate)
 	mux.HandleFunc("POST /api/v1/templates/{templateId}/items/{itemKey}/preview", s.previewTemplate)
+	mux.HandleFunc("POST /api/v1/templates/design", s.saveTemplateDesign)
 	mux.HandleFunc("POST /api/v1/templates/{templateId}/draft", s.saveTemplateDraft)
 	mux.HandleFunc("POST /api/v1/templates/{templateId}/draft/publish", s.publishTemplateDraft)
 	mux.HandleFunc("DELETE /api/v1/templates/{templateId}/draft", s.discardTemplateDraft)
@@ -305,6 +306,22 @@ func (s *server) saveTemplateDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	installed, err := s.templates.SaveDraftZIP(r.Context(), bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		managerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, templateView(installed))
+}
+func (s *server) saveTemplateDesign(w http.ResponseWriter, r *http.Request) {
+	if s.templates == nil {
+		managerUnavailable(w, "template manager")
+		return
+	}
+	var design template.Design
+	if !decode(w, r, &design) {
+		return
+	}
+	installed, err := s.templates.SaveDesign(r.Context(), design)
 	if err != nil {
 		managerError(w, err)
 		return
