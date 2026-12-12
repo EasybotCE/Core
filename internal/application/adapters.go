@@ -244,6 +244,28 @@ func (s *Adapters) SendReply(ctx context.Context, id, messageType, peerID, messa
 	}
 	return s.runtime.Send(ctx, id, messageType, peerID, message)
 }
+
+// SendImage sends an image URL or base64 data URI when the adapter runtime supports
+// OneBot structured segments. Other adapters return an explicit unsupported error.
+func (s *Adapters) SendImage(ctx context.Context, id, messageType, peerID, image string) (string, error) {
+	if !s.Available() {
+		return "", ErrAdapterRuntimeUnavailable
+	}
+	if peerID == "" || image == "" || len(image) > 16<<20 || (messageType != "group" && messageType != "private") {
+		return "", &ValidationError{Message: "invalid image target or image payload"}
+	}
+	sender, ok := s.runtime.(interface {
+		SendMessage(context.Context, string, string, string, any) (string, error)
+	})
+	if !ok {
+		return "", &ValidationError{Message: "adapter does not support image messages"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	segment := []map[string]any{{"type": "image", "data": map[string]string{"file": image}}}
+	return sender.SendMessage(ctx, id, messageType, peerID, segment)
+}
+
 func (s *Adapters) Groups(ctx context.Context, id string) ([]map[string]any, error) {
 	if !s.Available() {
 		return nil, ErrAdapterRuntimeUnavailable

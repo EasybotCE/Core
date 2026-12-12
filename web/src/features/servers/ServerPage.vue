@@ -12,6 +12,7 @@ import ServerCommands from './components/ServerCommands.vue'
 import ServerSettings from './components/ServerSettings.vue'
 import ServerCredentials from './components/ServerCredentials.vue'
 import ServerCapabilities from './components/ServerCapabilities.vue'
+import ServerResources from './components/ServerResources.vue'
 import BindingsPanel from './components/BindingsPanel.vue'
 const route = useRoute()
 const serverId = computed(() => String(route.params.serverId ?? ''))
@@ -22,6 +23,7 @@ const tabs = [
   { id: 'commands', title: '命令与权限', icon: SquareTerminal, component: ServerCommands },
   { id: 'bindings', title: '玩家绑定', icon: Users, component: BindingsPanel },
   { id: 'capabilities', title: '能力与扩展', icon: Boxes, component: ServerCapabilities },
+  { id: 'resources', title: '模板与插件', icon: Boxes, component: ServerResources },
   { id: 'settings', title: '服务器设置', icon: Settings2, component: ServerSettings },
 ]
 const section = computed(() => tabs.find(tab => tab.id === route.params.section) ?? tabs[0]!)

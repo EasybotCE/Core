@@ -101,6 +101,45 @@ func fixture(t *testing.T) (*store.Store, *application.Commands, *replySender, m
 	e := types.Event{ID: "e", MessageID: "m", AdapterID: a.ID, ServerID: server.ID, Platform: "qq", Type: "message", MessageType: "group", PeerID: "g", SenderID: "u", SenderName: "用户", SenderRole: "member", Content: "/hello 世界", OccurredAt: time.Now()}
 	return db, service, sender, item, e
 }
+
+type imageExecutorStub struct{ renderErr, sendErr error }
+
+func (s imageExecutorStub) RenderCommandImage(context.Context, types.Event, string, string) ([]byte, error) {
+	return []byte("png"), s.renderErr
+}
+func (s imageExecutorStub) SendCommandImage(context.Context, types.Event, []byte) error {
+	return s.sendErr
+}
+
+func TestImageCommandFallsBackToConfiguredText(t *testing.T) {
+	db, service, sender, item, event := fixture(t)
+	var command application.TextCommand
+	if err := json.Unmarshal([]byte(item.Detail), &command); err != nil {
+		t.Fatal(err)
+	}
+	command.Action = &application.CommandAction{Type: "image-template", TemplateID: "status", ItemKey: "main", FallbackOnFailure: true, TextFallback: "图片暂不可用"}
+	command.Reply = ""
+	raw, _ := json.Marshal(command)
+	item.Detail = string(raw)
+	if _, err := db.Save(context.Background(), item); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.ValidateCommandRecord(item); err != nil {
+		t.Fatal(err)
+	}
+	service.SetImageExecutor(imageExecutorStub{renderErr: context.DeadlineExceeded})
+	if err := service.Handle(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.messages) != 1 || sender.messages[0] != "图片暂不可用" {
+		t.Fatalf("fallback messages=%v", sender.messages)
+	}
+	audits, err := db.CommandAudits(context.Background())
+	if err != nil || len(audits) != 1 || audits[0].State != "accepted" || audits[0].Reason != "template_render_failed_fallback_sent" {
+		t.Fatalf("audits=%+v err=%v", audits, err)
+	}
+}
+
 func TestCommandExecutionDedupCooldownAndGroupSwitch(t *testing.T) {
 	db, s, sender, item, e := fixture(t)
 	ctx := context.Background()

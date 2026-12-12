@@ -216,14 +216,31 @@ func (r *Runtime) Status() Status {
 }
 
 func (r *Runtime) Send(ctx context.Context, messageType, peerID, message string) (string, error) {
-	if messageType != "group" && messageType != "private" {
-		return "", &APIError{Code: "adapter_invalid_target", Message: "消息目标类型必须是 group 或 private", Retryable: false}
+	return r.sendMessage(ctx, messageType, peerID, message)
+}
+
+// SendMessage accepts a OneBot text or segment array. The segment payload is
+// intentionally typed as any at this boundary to avoid leaking adapter JSON
+// contracts into application services.
+func (r *Runtime) SendMessage(ctx context.Context, messageType, peerID string, message any) (string, error) {
+	return r.sendMessage(ctx, messageType, peerID, message)
+}
+
+func (r *Runtime) sendMessage(ctx context.Context, messageType, peerID string, message any) (string, error) {
+	params := map[string]any{"message": message}
+	if _, text := message.(string); text {
+		params["auto_escape"] = true
 	}
-	action := "send_group_msg"
-	params := map[string]any{"group_id": peerID, "message": message, "auto_escape": true}
-	if messageType == "private" {
+	var action string
+	switch messageType {
+	case "group":
+		action = "send_group_msg"
+		params["group_id"] = peerID
+	case "private":
 		action = "send_private_msg"
-		params = map[string]any{"user_id": peerID, "message": message, "auto_escape": true}
+		params["user_id"] = peerID
+	default:
+		return "", &APIError{Code: "adapter_invalid_target", Message: "消息目标类型必须是 group 或 private"}
 	}
 	packet, err := r.call(ctx, action, params)
 	if err != nil {
