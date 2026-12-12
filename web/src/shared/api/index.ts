@@ -19,7 +19,7 @@ export type Group = { adapterId: string; peerType: string; peerId: string; name:
 export type AdapterType = { type: string; name?: string; description?: string }
 export type ManagedResource = { id: string; name: string; version?: string; author?: string; description?: string; status?: string; enabled?: boolean }
 export type TemplateBinding = { serverId: string; templateId: string; enabled: boolean; settings?: Record<string, unknown> }
-export type PluginBinding = { serverId: string; pluginId: string; enabled: boolean; config?: Record<string, unknown> }
+export type PluginBinding = { serverId: string; pluginId: string; enabled: boolean; config?: Record<string, unknown>; grantedPermissions?: string[]; allowedHosts?: string[]; status?: string; error?: string; failures?: number; updatedAt: string }
 export type PluginPage = { id: string; pluginId: string; serverId?: string; title: string; menu?: string; schema: unknown }
 export const api = {
  bridgeSnapshot: (id: string, refresh = false) => request<BridgeSnapshot>(`/api/v1/servers/${encodeURIComponent(id)}/bridge${refresh ? '?refresh=1' : ''}`),
@@ -34,13 +34,13 @@ export const api = {
   saveServerTemplate: (serverId: string, templateId: string, payload: { enabled: boolean; settings?: Record<string, unknown> }) => request<TemplateBinding>(`/api/v1/servers/${encodeURIComponent(serverId)}/templates/${encodeURIComponent(templateId)}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteServerTemplate: (serverId: string, templateId: string) => request<void>(`/api/v1/servers/${encodeURIComponent(serverId)}/templates/${encodeURIComponent(templateId)}`, { method: 'DELETE' }),
   plugins: () => request<ManagedResource[]>('/api/v1/plugins'),
-  importPlugin: (file: File) => { const body = new FormData(); body.append('file', file); return request<ManagedResource>('/api/v1/plugins/import', { method: 'POST', body }) },
+  importPlugin: (file: File, upgrade = false) => { const body = new FormData(); body.append('file', file); if (upgrade) body.append('upgrade', 'true'); return request<ManagedResource>('/api/v1/plugins/import', { method: 'POST', body }) },
   pluginAction: (id: string, action: 'enable' | 'disable' | 'reload') => request<{ id: string; action: string; accepted: boolean }>(`/api/v1/plugins/${encodeURIComponent(id)}/${action}`, { method: 'POST' }),
   pluginLogs: (id: string) => request<Record<string, unknown>[]>(`/api/v1/plugins/${encodeURIComponent(id)}/logs`),
   pluginEvents: (id: string) => request<Record<string, unknown>[]>(`/api/v1/plugins/${encodeURIComponent(id)}/events`),
   pluginPermissions: (id: string) => request<string[]>(`/api/v1/plugins/${encodeURIComponent(id)}/permissions`),
   serverPlugins: (id: string) => request<PluginBinding[]>(`/api/v1/servers/${encodeURIComponent(id)}/plugins`),
-  saveServerPlugin: (serverId: string, pluginId: string, payload: {enabled:boolean;config?:Record<string,unknown>}) => request<PluginBinding>(`/api/v1/servers/${encodeURIComponent(serverId)}/plugins/${encodeURIComponent(pluginId)}`, { method:'PUT', body:JSON.stringify(payload) }),
+  saveServerPlugin: (serverId: string, pluginId: string, payload: { enabled: boolean; config?: Record<string, unknown>; grantedPermissions?: string[]; allowedHosts?: string[] }) => request<PluginBinding>(`/api/v1/servers/${encodeURIComponent(serverId)}/plugins/${encodeURIComponent(pluginId)}`, { method:'PUT', body:JSON.stringify(payload) }),
   deleteServerPlugin: (serverId:string,pluginId:string) => request<void>(`/api/v1/servers/${encodeURIComponent(serverId)}/plugins/${encodeURIComponent(pluginId)}`,{method:'DELETE'}),
   serverPluginAction: (serverId:string,pluginId:string,action:'enable'|'disable'|'reload') => request<Record<string,string>>(`/api/v1/servers/${encodeURIComponent(serverId)}/plugins/${encodeURIComponent(pluginId)}/${action}`,{method:'POST'}),
   pluginPages: (serverId:string) => request<PluginPage[]>(`/api/v1/plugin-pages?serverId=${encodeURIComponent(serverId)}`),
@@ -84,6 +84,18 @@ export const api = {
   commandAudit: (serverId: string) => request<CommandAudit[]>(`/api/v1/servers/${encodeURIComponent(serverId)}/commands/audit`),
   logStatus: () => request<LogSettings>('/api/v1/logs/status'),
   saveLogSettings: (payload: LogSettings) => request<LogSettings>('/api/v1/logs/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  templateDetail: (id: string) => request<TemplateResource>(`/api/v1/templates/${encodeURIComponent(id)}`),
+  templateVersions: (id: string) => request<TemplateVersion[]>(`/api/v1/templates/${encodeURIComponent(id)}/versions`),
+  saveTemplateDraft: (id: string, file: File) => { const body = new FormData(); body.append('file', file); return request<TemplateResource>(`/api/v1/templates/${encodeURIComponent(id)}/draft`, { method: 'POST', body }) },
+  publishTemplateDraft: (id: string) => request<TemplateResource>(`/api/v1/templates/${encodeURIComponent(id)}/draft/publish`, { method: 'POST' }),
+  discardTemplateDraft: (id: string) => request<void>(`/api/v1/templates/${encodeURIComponent(id)}/draft`, { method: 'DELETE' }),
+  rollbackTemplate: (id: string, version: string) => request<TemplateResource>(`/api/v1/templates/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/rollback`, { method: 'POST' }),
+  previewTemplateBlob: (id: string, itemKey: string, context: Record<string, unknown>) => fetch(`/api/v1/templates/${encodeURIComponent(id)}/items/${encodeURIComponent(itemKey)}/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ context }) }).then(async (response) => { if (!response.ok) { const detail = await response.text().catch(() => ''); throw new Error(`预览失败 (${response.status}) ${detail}`) } return { blob: await response.blob(), renderId: response.headers.get('X-Easybot-Render-Id') ?? '' } }),
+  reloadTemplate: (id: string) => request<TemplateResource>(`/api/v1/templates/${encodeURIComponent(id)}/reload`, { method: 'POST' }),
+  deleteTemplate: (id: string) => request<void>(`/api/v1/templates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  renderJob: (id: string) => request<RenderJob>(`/api/v1/render-jobs/${encodeURIComponent(id)}`),
+  pluginDetail: (id: string) => request<PluginResource>(`/api/v1/plugins/${encodeURIComponent(id)}`),
+  deletePlugin: (id: string) => request<void>(`/api/v1/plugins/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 }
 
 
@@ -95,4 +107,11 @@ export type BindingChallenge = { code: string; playerUuid: string; playerName?: 
 export type BindingAudit = Record<string, any>
 export type CommandAudit = { id: string; serverId: string; commandId: string; adapterId: string; peerType: string; peerId: string; senderId: string; eventId: string; state: string; reason: string; durationMs: number; updatedAt: string }
 export type LogSettings = { level: string; persistent: boolean; retentionDays: number; maxRows: number; updatedAt?: string }
+export type TemplateItem = { key: string; name: string; path: string; width?: number; height?: number; no_server?: boolean; settings?: Record<string, unknown> }
+export type TemplateDraft = { manifest: { id: string; name: string; version: string }; root: string; updatedAt: string }
+export type TemplateResource = ManagedResource & { schemaVersion: number; items: TemplateItem[]; installedAt: string; updatedAt: string; installDir?: string; draft?: TemplateDraft | null }
+export type TemplateVersion = { version: string; manifest: { schemaVersion: number; id: string; name: string; version: string; author?: string; description?: string; items: TemplateItem[] }; root: string; archivedAt: string }
+export type PluginDependency = { id: string; version?: string; required?: boolean }
+export type PluginResource = ManagedResource & { schemaVersion: number; apiVersion: number; entry: string; dependencies: PluginDependency[]; permissions: string[]; configSchema?: unknown; installDir?: string; error?: string; installedAt: string; updatedAt: string }
+export type RenderJob = { id: string; serverId?: string; templateId: string; itemKey: string; status: string; startedAt: string; finishedAt: string; duration: number; error?: string; width: number; height: number; logs?: string[]; failedRequests?: string[]; expiresAt: string }
 
