@@ -119,9 +119,14 @@ async function removePlugin(id: string) {
               已授权 {{ byPlugin.get(item.id)?.grantedPermissions?.length ?? 0 }} 项权限
               <template v-if="byPlugin.get(item.id)?.allowedHosts?.length"> · 网络 {{ byPlugin.get(item.id)!.allowedHosts!.length }} 个</template>
             </small>
+            <p v-if="byPlugin.get(item.id)?.status === 'failed'" class="inline-error" role="alert">
+              该插件在此服务器已因连续失败被隔离，授权已撤销：{{ byPlugin.get(item.id)?.error || '原因未知' }}
+            </p>
+            <p v-else-if="byPlugin.get(item.id)?.failures" class="muted">最近失败 {{ byPlugin.get(item.id)!.failures }} 次</p>
           </div>
           <div class="row-actions">
             <ActionButton v-if="byPlugin.has(item.id)" @click="operatePlugin(item.id, byPlugin.get(item.id)!.enabled ? 'disable' : 'enable')">{{ byPlugin.get(item.id)!.enabled ? '停用' : '启用' }}</ActionButton>
+            <ActionButton v-if="byPlugin.has(item.id) && byPlugin.get(item.id)?.status === 'failed'" @click="operatePlugin(item.id, 'enable')">重新授权启动</ActionButton>
             <ActionButton v-if="byPlugin.has(item.id)" @click="operatePlugin(item.id, 'reload')">重载</ActionButton>
             <ActionButton v-if="byPlugin.has(item.id)" @click="removePlugin(item.id)">解除绑定</ActionButton>
           </div>

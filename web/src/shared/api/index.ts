@@ -85,6 +85,7 @@ export const api = {
   logStatus: () => request<LogSettings>('/api/v1/logs/status'),
   saveLogSettings: (payload: LogSettings) => request<LogSettings>('/api/v1/logs/settings', { method: 'PUT', body: JSON.stringify(payload) }),
   templateDetail: (id: string) => request<TemplateResource>(`/api/v1/templates/${encodeURIComponent(id)}`),
+  saveTemplateDesign: (design: unknown) => request<TemplateResource>('/api/v1/templates/design', { method: 'POST', body: JSON.stringify(design) }),
   templateVersions: (id: string) => request<TemplateVersion[]>(`/api/v1/templates/${encodeURIComponent(id)}/versions`),
   saveTemplateDraft: (id: string, file: File) => { const body = new FormData(); body.append('file', file); return request<TemplateResource>(`/api/v1/templates/${encodeURIComponent(id)}/draft`, { method: 'POST', body }) },
   publishTemplateDraft: (id: string) => request<TemplateResource>(`/api/v1/templates/${encodeURIComponent(id)}/draft/publish`, { method: 'POST' }),

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { api } from '../../shared/api'
 import { confirmAction, useAction } from '../../shared/ui/feedback'
 import ActionButton from '../../shared/ui/ActionButton.vue'
+import TemplateEditor from './TemplateEditor.vue'
 
 const client = useQueryClient()
 const runtime = useQuery({ queryKey: ['template-runtime'], queryFn: api.templateRuntime })
@@ -33,6 +34,7 @@ const selectedServer = shallowRef('')
 const previewUrl = shallowRef('')
 const renderId = shallowRef('')
 const previewNote = shallowRef('')
+const editing = ref(false)
 
 const items = computed(() => detail.data.value?.items ?? [])
 const currentItem = computed(() => items.value.find(item => item.key === selectedItem.value))
@@ -112,13 +114,16 @@ async function preview() {
 
 <template>
   <div class="template-manager">
+    <TemplateEditor v-if="editing" @saved="editing = false" />
+
     <p v-if="runtime.data.value && !runtime.data.value.available" class="inline-error" role="status">
       Chromium 当前不可用：{{ runtime.data.value.error || '请配置 EASYBOT_CHROMIUM 或安装系统浏览器。' }}。程序仍可启动，但不能伪成功生成图片。
     </p>
 
-    <form class="work-card resource-import" @submit.prevent="importTemplate">
+    <form v-else class="work-card resource-import" @submit.prevent="importTemplate">
       <label>导入模板 ZIP<input type="file" accept=".zip,application/zip" @change="onImportFile"></label>
       <ActionButton type="submit" variant="primary" :busy="importAction.pending.value" :disabled="!importFile">导入模板</ActionButton>
+      <ActionButton @click="editing = true">可视化新建</ActionButton>
       <small class="muted">导入会校验清单、路径、字体/图片格式与大小；加密归档暂不支持。</small>
     </form>
     <p v-if="importAction.error.value" class="inline-error" role="alert">{{ importAction.error.value }}</p>

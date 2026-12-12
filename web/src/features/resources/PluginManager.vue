@@ -30,6 +30,19 @@ const importFile = shallowRef<File | null>(null)
 const upgrade = shallowRef(false)
 
 const declaredPermissions = computed(() => detail.data.value?.permissions ?? [])
+const permissionLabels: Record<string, string> = {
+  config: '读取/写入自身配置',
+  events: '订阅服务器事件',
+  http: '发起受限网络请求',
+  log: '写入插件日志',
+  storage: '读写插件私有存储',
+  ui: '注册控制台页面',
+  command: '注册聊天命令',
+  player: '读取在线玩家与绑定玩家',
+  binding: '查询玩家绑定状态',
+  query: '只读查询服务器数据',
+}
+function permissionLabel(permission: string) { return permissionLabels[permission] ?? permission }
 const configSchema = computed(() => {
   const schema = detail.data.value?.configSchema
   if (schema === undefined || schema === null) return ''
@@ -106,7 +119,7 @@ async function removePlugin() {
       <fieldset class="editor-section">
         <legend>声明权限</legend>
         <p v-if="!declaredPermissions.length" class="muted">插件未声明任何宿主权限。</p>
-        <ul v-else class="permission-list"><li v-for="permission in declaredPermissions" :key="permission"><code>{{ permission }}</code></li></ul>
+        <ul v-else class="permission-list"><li v-for="permission in declaredPermissions" :key="permission"><code>{{ permission }}</code> · {{ permissionLabel(permission) }}</li></ul>
         <p class="muted">声明只表示插件需要的能力；每个服务器绑定必须单独授予，未授予的能力不会暴露给脚本。</p>
       </fieldset>
 
