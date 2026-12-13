@@ -100,6 +100,7 @@ on('server.player.join', function (event) {
 ```js
 registerCommand('ping', 'ping', {
   match: 'exact',            // exact 或 regex
+  prefix: '/',               // 命令前缀，留空表示匹配整条消息
   permission: 'all',         // all、admin、owner
   alias: ['pong'],
   handler: function (input) {
@@ -108,6 +109,7 @@ registerCommand('ping', 'ping', {
 })
 ```
 
+- `prefix` 会在匹配前剥离，缺省为空表示不需要前缀；与数据库命令使用同一前缀语义。
 - 命令在数据库命令之前匹配；同一服务器上第一个匹配的插件命令会执行。
 - 返回字符串会作为回复发送；返回其他类型只记录在事件与日志中，不会进入聊天。
 - 每个插件+服务器最多 32 个命令。

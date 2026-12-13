@@ -25,6 +25,7 @@ on('demo.tick', function (event) {
 
 registerCommand('ping', 'ping', {
   match: 'exact',
+  prefix: '/',
   permission: 'all',
   handler: function (input) {
     return 'pong:' + input.args.join(',')
@@ -97,6 +98,11 @@ func TestRealPluginFullLifecycle(t *testing.T) {
 	metas := manager.PluginCommands("server-a")
 	if len(metas) != 1 || metas[0].ID != "ping" || metas[0].Keyword != "ping" {
 		t.Fatalf("unexpected plugin commands: %#v", metas)
+	}
+	// The prefix declared by the plugin must reach the command system, otherwise
+	// a real chat message like "/ping a b" would never match.
+	if metas[0].Prefix != "/" {
+		t.Fatalf("command prefix not propagated: %#v", metas[0])
 	}
 	result, err := manager.InvokePluginCommand(ctx, "sample", "server-a", "ping", []string{"a", "b"})
 	if err != nil {

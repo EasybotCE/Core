@@ -364,6 +364,10 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 			if value, ok := options["permission"]; ok {
 				permission = value.String()
 			}
+			prefix := ""
+			if value, ok := options["prefix"]; ok {
+				prefix = value.String()
+			}
 			handler, ok := goja.AssertFunction(options["handler"])
 			if !ok {
 				return errors.New("command handler is required")
@@ -373,7 +377,7 @@ func (g *GojaRuntime) expose(instance *gojaVM, host Host) {
 				aliases = aliasObj.Keys()
 			}
 			return host.Commands.Register(PluginCommand{
-				PluginID: host.PluginID, ServerID: host.ServerID, ID: id, Keyword: keyword, Match: match, Aliases: aliases, Permission: permission,
+				PluginID: host.PluginID, ServerID: host.ServerID, ID: id, Keyword: keyword, Prefix: prefix, Match: match, Aliases: aliases, Permission: permission,
 				Handler: func(ctx context.Context, args []string) (any, error) {
 					return g.invoke(instance, host, ctx, handler, map[string]any{"args": args})
 				},

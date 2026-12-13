@@ -519,11 +519,17 @@ func (s *Commands) SetPluginCommands(source PluginCommandSource) { s.plugins = s
 
 // matchPluginCommand applies the same prefix, match mode and keyword rules as
 // database-owned commands, keeping plugin commands indistinguishable to users.
+// The prefix is stripped before matching; a command without a prefix matches
+// the whole message.
 func matchPluginCommand(meta plugin.PluginCommandMeta, content string) ([]string, bool) {
 	text := strings.TrimSpace(content)
 	if len(text) > 8192 {
 		return nil, false
 	}
+	if len(meta.Prefix) > 32 || !strings.HasPrefix(text, meta.Prefix) {
+		return nil, false
+	}
+	text = strings.TrimPrefix(text, meta.Prefix)
 	if meta.Match == "regex" {
 		re, err := regexp.Compile("^(?:" + meta.Keyword + ")$")
 		if err != nil {

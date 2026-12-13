@@ -41,6 +41,7 @@ type PluginCommand struct {
 	ServerID   string
 	ID         string
 	Keyword    string
+	Prefix     string
 	Match      string
 	Aliases    []string
 	Permission string
@@ -54,13 +55,14 @@ type PluginCommandMeta struct {
 	ServerID   string   `json:"serverId"`
 	ID         string   `json:"id"`
 	Keyword    string   `json:"keyword"`
+	Prefix     string   `json:"prefix,omitempty"`
 	Match      string   `json:"match"`
 	Aliases    []string `json:"aliases,omitempty"`
 	Permission string   `json:"permission"`
 }
 
 func (c PluginCommand) Meta() PluginCommandMeta {
-	return PluginCommandMeta{PluginID: c.PluginID, ServerID: c.ServerID, ID: c.ID, Keyword: c.Keyword, Match: c.Match, Aliases: c.Aliases, Permission: c.Permission}
+	return PluginCommandMeta{PluginID: c.PluginID, ServerID: c.ServerID, ID: c.ID, Keyword: c.Keyword, Prefix: c.Prefix, Match: c.Match, Aliases: c.Aliases, Permission: c.Permission}
 }
 
 const maxPluginCommands = 32
