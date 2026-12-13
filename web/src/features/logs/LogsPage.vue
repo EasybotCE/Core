@@ -27,7 +27,10 @@ const level = ref('')
 const source = ref('')
 const search = ref('')
 const settingsOpen = ref(false)
-const adapterId = ref('')
+const adapterId = computed({
+  get: () => String(route.query.adapterId ?? ''),
+  set: value => { void router.replace({ query: { ...route.query, adapterId: value || undefined } }) },
+})
 const component = ref('')
 const from = ref('')
 const to = ref('')

@@ -17,6 +17,10 @@
   .editor-body {
     grid-template-columns: 1fr;
   }
+
+  .server-plugin-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 980px) {
@@ -320,7 +324,7 @@
   }
 
   .journal-output {
-    height: 270px;
+    height: clamp(320px, 55dvh, 700px);
   }
 
   .session-card,

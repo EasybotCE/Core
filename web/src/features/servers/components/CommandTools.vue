@@ -9,9 +9,10 @@ import { confirmAction, useAction } from '../../../shared/ui/feedback'
 import { absoluteTime, relativeTime } from '../../../shared/ui/relativeTime'
 import { api } from '../../../shared/api'
 import type { Entry } from '../../../models'
-const props = defineProps<{ serverId: string; commandDetail: string; commandEnabled: boolean; commandName?: string }>()
+const props = defineProps<{ serverId: string; commandDetail: string; commandEnabled: boolean; commandName?: string; activeTab?: 'simulate' | 'identities' | 'audit' }>()
 const emit = defineEmits<{ dirty: [value: boolean] }>()
 const tab = shallowRef<'simulate' | 'identities' | 'audit'>('identities')
+watch(() => props.activeTab, value => { if (value) tab.value = value }, { immediate: true })
 const adapters = useQuery({ queryKey: ['adapters'], queryFn: api.adapters })
 const groups = useQuery({ queryKey: computed(() => ['server-groups', props.serverId]), queryFn: () => api.groups(props.serverId) })
 const identities = useQuery({ queryKey: computed(() => ['command-identities', props.serverId]), queryFn: () => api.commandRecords(props.serverId, 'command-identities') })
@@ -34,7 +35,7 @@ const signature = computed(() => JSON.stringify([props.serverId, props.commandDe
 type Decision = { matched?: boolean; allowed?: boolean; reason?: string; reply?: string; args?: string[] }
 type Diagnostics = { matched?: number; allowed?: number; invalid?: number; disabled?: number; unsupported?: number; conflict?: boolean; firstMatchId?: string; items?: { id: string; name: string; error?: string; result?: Decision }[] }
 const simResult = ref<Decision | null>(null), diagnoseResult = ref<Diagnostics | null>(null)
-const reasonLabels: Record<string, string> = { no_match: '关键词未匹配', invalid_config: '命令配置无效', invalid_event: '消息上下文无效', server_disabled: '服务器已停用', group_commands_disabled: '会话或命令开关已关闭', group_command_not_allowed: '会话白名单未允许此命令', scope_denied: '不在作用范围内', denied: '未通过执行策略', capacity_limited: '限流容量已满', reserved: '已预留执行', rejected: '已拒绝执行', accepted: '平台已接收', platform_accepted: '平台已接收消息', send_failed_or_unconfirmed: '发送失败或尚未确认', concurrency_limited: '达到并发执行上限', allowed: '允许执行', matched: '匹配成功', permission_denied: '权限不足', invalid_arguments: '参数数目不符合要求', disabled: '命令已停用', not_matched: '关键词未匹配', out_of_scope: '不在作用范围内', user_cooldown: '用户仍在冷却中', peer_cooldown: '会话仍在冷却中', rate_limited: '达到每分钟限额', reply_too_long: '生成的回复过长', succeeded: '执行成功', failed: '执行失败', pending: '执行中' }
+const reasonLabels: Record<string, string> = { binding_required: '发送者尚未绑定当前服务器', binding_check_unavailable: '绑定校验不可用', binding_check_failed: '绑定校验失败', no_match: '关键词未匹配', invalid_config: '命令配置无效', invalid_event: '消息上下文无效', server_disabled: '服务器已停用', group_commands_disabled: '会话或命令开关已关闭', group_command_not_allowed: '会话白名单未允许此命令', scope_denied: '不在作用范围内', denied: '未通过执行策略', capacity_limited: '限流容量已满', reserved: '已预留执行', rejected: '已拒绝执行', accepted: '平台已接收', platform_accepted: '平台已接收消息', send_failed_or_unconfirmed: '发送失败或尚未确认', concurrency_limited: '达到并发执行上限', allowed: '允许执行', matched: '匹配成功', permission_denied: '权限不足', invalid_arguments: '参数数目不符合要求', disabled: '命令已停用', not_matched: '关键词未匹配', out_of_scope: '不在作用范围内', user_cooldown: '用户仍在冷却中', peer_cooldown: '会话仍在冷却中', rate_limited: '达到每分钟限额', reply_too_long: '生成的回复过长', succeeded: '执行成功', failed: '执行失败', pending: '执行中' }
 const reasonLabel = (reason?: string) => reason ? reasonLabels[reason] ?? reason : '无附加原因'
 watch(signature, () => { simResult.value = null; diagnoseResult.value = null })
 async function simulate() {
@@ -58,7 +59,7 @@ async function remove(item: Entry) {
   const result = await removeAction.run('删除命令身份', () => api.deleteRecord(props.serverId, 'command-identities', item.id), '命令身份已删除')
   if (result.ok) await identities.refetch()
 }
-function memberCount(item: Entry) { try { const members = JSON.parse(item.detail).members; return Array.isArray(members) ? `${members.length} 条成员规则` : '配置需修正' } catch { return '配置需修正' } }
+function memberCount(item: Entry) { try { const config = JSON.parse(item.detail); if (config.rule) return '组合权限规则'; const members = config.members; return Array.isArray(members) ? `${members.length} 条成员规则` : '配置需修正' } catch { return '配置需修正' } }
 async function reload(kind: 'identities' | 'audit' | 'context') {
   await refresh.run('刷新命令工具', async () => {
     if (kind === 'identities') await identities.refetch({ throwOnError: true })
@@ -75,13 +76,13 @@ const filteredAudits = computed(() => {
 
 <template>
   <section class="work-card command-tools">
-    <header class="card-heading">
+    <header v-if="!activeTab" class="card-heading">
       <div>
         <h2>命令身份与执行验证</h2>
         <p>维护当前服务器的身份规则，评估命令并查看执行记录。</p>
       </div>
     </header>
-    <nav class="section-tabs" aria-label="命令工具分区">
+    <nav v-if="!activeTab" class="section-tabs" aria-label="命令工具分区">
       <button type="button" :class="{ active: tab === 'identities' }" :aria-pressed="tab === 'identities'" @click="tab = 'identities'">命令身份</button>
       <button type="button" :class="{ active: tab === 'simulate' }" :aria-pressed="tab === 'simulate'" @click="tab = 'simulate'">模拟与诊断</button>
       <button type="button" :class="{ active: tab === 'audit' }" :aria-pressed="tab === 'audit'" @click="tab = 'audit'">执行审计</button>
@@ -104,7 +105,7 @@ const filteredAudits = computed(() => {
         :empty="!identities.data.value?.length"
         loading-text="读取命令身份…"
         empty-title="尚无命令身份"
-        empty-description="点击“新建身份”，按用户 ID 或平台管理角色添加成员规则。"
+        empty-description="点击“新建身份”，组合账号、平台角色、会话与绑定条件。"
         :retrying="refresh.pending.value"
         @retry="reload('identities')"
       >
@@ -166,7 +167,7 @@ const filteredAudits = computed(() => {
         <div class="evaluation-grid">
           <section class="evaluation-card">
             <h4>模拟当前命令</h4>
-            <p class="muted">{{ commandDetail ? `当前上下文：${commandName || '未命名命令'}` : '先在上方选择“设为模拟上下文”，或新建 / 编辑命令。' }}</p>
+            <p class="muted">{{ commandDetail ? `当前上下文：${commandName || '未命名命令'}` : '先在命令配置中打开一条命令，即可评估其草稿。' }}</p>
             <p v-if="commandDetail && !commandEnabled" class="muted">此命令已停用，评估将保留停用状态。</p>
             <ActionButton :busy="simulateAction.pending.value" :disabled="simulateAction.pending.value || !selectedGroup || !commandDetail || !senderId.trim() || !message.trim() || diagnoseAction.pending.value" @click="simulate">模拟{{ commandName ? '当前命令' : '命令草稿' }}</ActionButton>
             <p v-if="simulateAction.error.value" class="inline-error" role="alert">{{ simulateAction.error.value }}</p>

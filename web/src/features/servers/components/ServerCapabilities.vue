@@ -4,6 +4,7 @@ import { Cpu, Puzzle } from '@lucide/vue'
 import type { BridgeSnapshot, ServerView, SnapshotBlock } from '../../../shared/api'
 import type { StatusTone } from '../../../shared/ui/status'
 import StatusPill from '../../../shared/ui/StatusPill.vue'
+import ReportedExtension from './ReportedExtension.vue'
 import StateBlock from '../../../shared/ui/StateBlock.vue'
 
 const props = defineProps<{ server: ServerView; snapshot?: BridgeSnapshot }>()
@@ -184,7 +185,8 @@ const capabilities = computed(() => (snapshot.value?.capabilities.items ?? []).m
           <template #empty-icon><Puzzle :size="20" aria-hidden="true" /></template>
           <ul class="reported-list" :aria-label="collection.title">
             <li v-for="(item, index) in collection.block?.items ?? []" :key="index">
-              <pre class="reported-item">{{ displayValue(item) }}</pre>
+              <ReportedExtension v-if="collection.id === 'extensions'" :item="item" />
+              <pre v-else class="reported-item">{{ displayValue(item) }}</pre>
             </li>
           </ul>
         </StateBlock>

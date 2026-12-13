@@ -71,7 +71,7 @@ watch(
   { immediate: true },
 )
 
-watch(pageData, () => {
+watch(pageData.data, () => {
   const data = pageData.data.value?.data as Record<string, unknown> | null | undefined
   const schema = selectedSchema.value
   if (schema && typeof schema === 'object' && (schema as Record<string, unknown>).type === 'html') {

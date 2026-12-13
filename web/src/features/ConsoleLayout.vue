@@ -60,6 +60,7 @@ async function logout() {
 </script>
 
 <template>
+  <div class="console-layout">
   <a class="skip-link" href="#main-content">跳到主要内容</a>
   <div class="console-frame" @keydown.esc="drawer = false">
     <aside id="main-rail" class="rail" :class="{ 'rail-open': drawer }">
@@ -102,4 +103,5 @@ async function logout() {
     </main>
   </div>
   <Transition name="scrim"><button v-if="drawer" class="drawer-scrim" aria-label="关闭导航" @click="drawer = false"></button></Transition>
+  </div>
 </template>

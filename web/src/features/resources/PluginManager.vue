@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { RouterLink, useRoute } from 'vue-router'
 import { Check, Copy, Puzzle, RefreshCw, Search, Upload } from '@lucide/vue'
 import { api } from '../../shared/api'
 import { confirmAction, useAction } from '../../shared/ui/feedback'
@@ -28,6 +29,7 @@ interface PluginLogItem {
   message: string
 }
 
+const route = useRoute()
 const client = useQueryClient()
 const resources = useQuery({ queryKey: ['plugins'], queryFn: api.plugins })
 const selectedId = shallowRef('')
@@ -61,6 +63,7 @@ let copiedTimer: ReturnType<typeof setTimeout> | undefined
 onBeforeUnmount(() => clearTimeout(copiedTimer))
 
 const allResources = computed(() => resources.data.value ?? [])
+const missingRequestedPlugin = computed(() => typeof route.query.pluginId === 'string' && !resources.isPending.value && !resources.isError.value && !allResources.value.some(item => item.id === route.query.pluginId))
 const filteredResources = computed(() => {
   const query = searchQuery.value.trim().toLowerCase()
   if (!query) return allResources.value
@@ -79,11 +82,13 @@ watch(
       return
     }
     if (!selectedId.value || !list.some(item => item.id === selectedId.value)) {
-      selectedId.value = list[0]!.id
+      selectedId.value = list.find(item => item.id === route.query.pluginId)?.id ?? list[0]!.id
     }
   },
   { immediate: true },
 )
+
+watch(() => route.query.pluginId, id => { if (typeof id === 'string' && allResources.value.some(item => item.id === id)) selectedId.value = id })
 
 watch(selectedId, () => {
   copiedSchema.value = false
@@ -173,6 +178,7 @@ async function copySchema() {
 
 <template>
   <div class="plugin-manager">
+    <p v-if="missingRequestedPlugin" class="notice-warning" role="status">未安装依赖 {{ route.query.pluginId }}，请通过下方入口导入对应插件包。列表中的其他插件不代表此依赖已满足。</p>
     <form class="work-card resource-import" @submit.prevent="importPlugin">
       <div class="resource-import-grid">
         <FilePicker
@@ -426,10 +432,10 @@ async function copySchema() {
                           <span v-if="dependency.version" class="badge-chip is-mono">{{ dependency.version }}</span>
                         </span>
                         <StatusPill
-                          :label="dependency.required ? '必需' : '可选'"
-                          :tone="dependency.required ? 'warning' : 'neutral'"
+                          :label="resources.isPending.value ? '检查中' : allResources.some(item => item.id === dependency.id) ? '已安装' : dependency.required ? '缺少必需依赖' : '未安装可选依赖'"
+                          :tone="allResources.some(item => item.id === dependency.id) ? 'info' : dependency.required ? 'warning' : 'neutral'"
                           :dot="false"
-                        />
+                        /><RouterLink :to="{ path: '/plugins', query: { pluginId: dependency.id } }" class="text-link">查看或导入依赖</RouterLink>
                       </li>
                     </ul>
                   </fieldset>

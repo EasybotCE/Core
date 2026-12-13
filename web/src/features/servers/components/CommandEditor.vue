@@ -4,10 +4,13 @@ import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import type { Entry } from '../../../models'
 import { api } from '../../../shared/api'
 import { confirmAction, useAction } from '../../../shared/ui/feedback'
+import { RouterLink } from 'vue-router'
+import CommandReplyEditor from './CommandReplyEditor.vue'
+import { jsonErrorPosition } from '../commandPresentation'
 import ActionButton from '../../../shared/ui/ActionButton.vue'
 
 const props = defineProps<{ serverId: string; entry: Entry | null; open: boolean }>()
-const emit = defineEmits<{ close: []; saved: [entry: Entry]; dirty: [value: boolean]; draft: [detail: string, enabled: boolean, name: string] }>()
+const emit = defineEmits<{ close: []; saved: [entry: Entry]; dirty: [value: boolean]; draft: [detail: string, enabled: boolean, name: string]; 'manage-identities': []; simulate: [] }>()
 const client = useQueryClient()
 const save = useAction()
 const refresh = useAction()
@@ -21,6 +24,10 @@ const raw = shallowRef('{}')
 const baseline = shallowRef('')
 const advanced = shallowRef(false)
 const validationError = shallowRef('')
+const identitySearch = shallowRef('')
+const filteredIdentities = computed(() => (identities.data.value ?? []).filter(item => item.id === identityId.value || item.name.toLowerCase().includes(identitySearch.value.toLowerCase())))
+const jsonError = computed(() => jsonErrorPosition(raw.value))
+const permissionSummary = computed(() => `${({ all: '所有人', admin: '平台管理员或群主', owner: '仅平台群主', custom: '自定义身份' } as Record<string, string>)[permission.value] ?? '权限无效'}${requireBinding.value ? ' · 需要绑定' : ''}`)
 const defaultDetail = { keyword: 'hello', aliases: [], prefix: '/', match: 'exact', reply: '你好，{sender}', permission: 'all', peerTypes: ['group'], minArgs: 0, maxArgs: 0, userCooldown: 0, peerCooldown: 0, perMinute: 30 }
 const parsed = computed<Record<string, unknown> | null>(() => {
   try { const value = JSON.parse(raw.value); return value && typeof value === 'object' && !Array.isArray(value) ? value : null } catch { return null }
@@ -64,21 +71,26 @@ const identityMissing = computed(() => identityId.value && !identities.data.valu
 const snapshot = () => JSON.stringify([name.value, enabled.value, raw.value])
 const dirty = computed(() => props.open && snapshot() !== baseline.value)
 const replyBytes = computed(() => new TextEncoder().encode(reply.value).length)
-watch(() => [props.open, props.entry] as const, ([open]) => {
-  if (!open) return
+function resetDraft() {
   name.value = props.entry?.name ?? ''
   enabled.value = props.entry?.enabled ?? true
   raw.value = props.entry?.detail ?? JSON.stringify(defaultDetail, null, 2)
   advanced.value = !parsed.value || Boolean(parsed.value.schemaVersion)
   validationError.value = ''
   baseline.value = snapshot()
-}, { immediate: true })
+}
+watch(() => [props.open, props.entry] as const, ([open]) => { if (open) resetDraft() }, { immediate: true })
 watch(dirty, value => emit('dirty', value), { immediate: true })
 watch([raw, enabled, name], () => { if (props.open) emit('draft', raw.value, enabled.value, name.value) }, { immediate: true })
 async function close() {
   if (save.pending.value) return
   if (dirty.value && !await confirmAction('放弃命令修改？', '关闭编辑会丢弃本次未保存的命令修改。', '放弃修改')) return
   emit('close')
+}
+function revealInvalid(event: Event) {
+  const field = event.target as HTMLElement
+  const disclosure = field.closest('details')
+  if (disclosure) disclosure.open = true
 }
 function clearStaleScope() {
   adapterIds.value = adapterIds.value.filter(id => adapterOptions.value.includes(id))
@@ -116,9 +128,9 @@ async function reloadDependencies() {
         <h2>{{ entry ? '编辑命令' : '新建命令' }}</h2>
         <p>{{ dirty ? '有未保存修改' : '按分区填写当前服务器的命令策略' }}</p>
       </div>
-      <ActionButton :disabled="save.pending.value" @click="close">关闭编辑</ActionButton>
+<div class="row-actions"><ActionButton @click="emit('simulate')">模拟草稿</ActionButton><ActionButton :disabled="save.pending.value" @click="close">关闭编辑</ActionButton></div>
     </header>
-    <form class="card-form" @submit.prevent="submit">
+    <form class="card-form" @submit.prevent="submit" @invalid.capture="revealInvalid">
       <fieldset :disabled="save.pending.value" class="editor-fields">
         <section class="editor-section">
           <h3>基本信息</h3>
@@ -142,8 +154,7 @@ async function reloadDependencies() {
           </fieldset>
         </section>
 
-        <section class="editor-section">
-          <h3>作用范围</h3>
+        <details class="editor-section command-disclosure"><summary>作用范围 · {{ effectiveGroups.length }} 个关联会话</summary>
           <p class="muted">仅列出当前服务器已关联的会话。每类不勾选表示不限，各类条件同时生效。</p>
           <fieldset :disabled="!parsed" class="editor-fields">
             <div v-if="groups.isPending.value" class="loading-line" role="status">读取已关联会话…</div>
@@ -178,10 +189,9 @@ async function reloadDependencies() {
               <ActionButton size="sm" @click="clearStaleScope">清理这些范围限制</ActionButton>
             </div>
           </fieldset>
-        </section>
+        </details>
 
-        <section class="editor-section">
-          <h3>权限与身份</h3>
+        <details open class="editor-section command-disclosure"><summary>权限与身份 · {{ permissionSummary }}</summary>
           <fieldset :disabled="!parsed" class="editor-fields">
             <div class="field-grid">
               <label>允许执行的人
@@ -193,14 +203,18 @@ async function reloadDependencies() {
                 </select>
               </label>
               <label v-if="permission === 'custom'">当前服务器命令身份
+                <input v-model="identitySearch" type="search" aria-label="搜索命令身份" placeholder="搜索身份名称">
                 <select v-model="identityId" required>
                   <option value="">请选择身份</option>
                   <option v-if="identityMissing" :value="identityId">已失效身份 · {{ identityId }}</option>
-                  <option v-for="identity in identities.data.value" :key="identity.id" :value="identity.id">{{ identity.name }}{{ identity.enabled ? '' : '（已停用，执行将拒绝）' }}</option>
+                  <option v-for="identity in filteredIdentities" :key="identity.id" :value="identity.id">{{ identity.name }}{{ identity.enabled ? '' : '（已停用，执行将拒绝）' }}</option>
                 </select>
                 <small v-if="identities.isPending.value" class="field-hint">正在读取身份…</small>
-                <small v-else-if="!identities.data.value?.length" class="field-hint">请在下方“命令身份”中创建成员规则。</small>
+                <small v-else-if="!identities.data.value?.length" class="field-hint">请在权限身份分区创建规则。</small>
+                <small v-if="identityMissing" class="inline-error">引用的身份已失效，命令将拒绝执行。</small>
+                <ActionButton size="sm" @click="emit('manage-identities')">管理身份（保留命令草稿）</ActionButton>
               </label>
+              <label class="check-line"><input v-model="requireBinding" type="checkbox">同时要求已绑定当前服务器</label>
               <label :class="{ 'field-full': permission === 'custom' }">限定发送者 ID（每行一个，可选）
                 <textarea v-model="usersText" rows="2" placeholder="留空表示不限发送者 ID"></textarea>
                 <small class="field-hint">此限制会与上方权限同时检查。</small>
@@ -211,10 +225,9 @@ async function reloadDependencies() {
               <ActionButton size="sm" :busy="refresh.pending.value" @click="reloadDependencies">重试</ActionButton>
             </div>
           </fieldset>
-        </section>
+        </details>
 
-        <section class="editor-section">
-          <h3>参数与限流</h3>
+        <details class="editor-section command-disclosure"><summary>参数与限流 · 每分钟 {{ perMinute }} 次</summary>
           <fieldset :disabled="!parsed" class="editor-fields">
             <div class="field-grid limits-grid">
               <label>最少参数<input v-model.number="minArgs" type="number" min="0" max="32" step="1" required></label>
@@ -225,15 +238,11 @@ async function reloadDependencies() {
             </div>
             <p class="muted">冷却填 0 表示关闭；最多参数填 0 表示不接受参数。每分钟限额允许 1–600 次。</p>
           </fieldset>
-        </section>
+        </details>
 
         <section class="editor-section">
           <h3>命令动作</h3>
           <fieldset :disabled="!parsed" class="editor-fields">
-            <div>
-              <label class="check-line"><input v-model="requireBinding" type="checkbox">仅已绑定该服务器的玩家可用</label>
-              <small class="field-hint">开启后，未绑定的发送者不会执行，并记录为 binding_required。</small>
-            </div>
             <label>动作类型
               <select v-model="actionType">
                 <option value="text">文本回复</option>
@@ -253,16 +262,12 @@ async function reloadDependencies() {
                 </label>
               </div>
               <label class="check-line"><input v-model="fallbackEnabled" type="checkbox">图片渲染或投递失败时回退为文本</label>
-              <label v-if="fallbackEnabled">回退文本
-                <textarea v-model="fallbackText" rows="3" maxlength="4000" placeholder="模板不可用时发送此文本"></textarea>
-              </label>
+              <CommandReplyEditor v-if="fallbackEnabled" v-model="fallbackText" label="回退文本" />
+              <RouterLink :to="`/servers/${serverId}/resources`" class="text-link">检查当前服务器的模板启用状态</RouterLink>
               <small v-if="templates.isError.value" class="inline-error">模板列表读取失败：{{ templates.error.value?.message }}</small>
             </template>
             <template v-else>
-              <label>回复模板
-                <textarea v-model="reply" required rows="5" placeholder="你好，{sender}"></textarea>
-                <small class="field-hint">{{ replyBytes }} / 4000 字节。支持 {sender}、{senderId}、{peerId}、{args} 和 {arg1}–{arg32}。</small>
-              </label>
+              <CommandReplyEditor v-model="reply" label="回复模板" required />
             </template>
           </fieldset>
         </section>
@@ -271,13 +276,14 @@ async function reloadDependencies() {
           <summary>高级 JSON（可选）</summary>
           <p class="muted">与上方字段同步。未展示的原有字段会保留；无效 JSON 需先修正才能使用结构化表单。</p>
           <label>完整命令配置<textarea v-model="raw" rows="14" spellcheck="false" class="code-input" :aria-invalid="!parsed"></textarea></label>
-          <p v-if="!parsed" class="inline-error" role="alert">请输入有效的 JSON 对象，不能是数组或 null。</p>
+          <p v-if="!parsed" class="inline-error" role="alert">{{ jsonError || '请输入有效的 JSON 对象，不能是数组或 null。' }}</p>
         </details>
 
         <p v-if="validationError || save.error.value" class="inline-error" role="alert">{{ validationError || save.error.value }}</p>
         <footer class="editor-footer">
-          <span class="muted" role="status">{{ dirty ? '有未保存修改，可在下方模拟当前草稿' : '配置仅应用于当前服务器' }}</span>
+          <span class="muted" role="status">{{ dirty ? '有未保存修改，可模拟当前草稿' : '配置仅应用于当前服务器' }}</span>
           <div class="row-actions">
+            <ActionButton :disabled="save.pending.value || !dirty" @click="resetDraft">撤销修改</ActionButton>
             <ActionButton :disabled="save.pending.value" @click="close">取消</ActionButton>
             <ActionButton type="submit" variant="primary" :busy="save.pending.value" busy-label="保存中…">保存命令</ActionButton>
           </div>
@@ -287,3 +293,12 @@ async function reloadDependencies() {
   </section>
 </template>
 
+
+<style scoped>
+.editor-shell { min-width: 0; position: sticky; top: 78px; max-height: calc(100dvh - 100px); overflow: auto; }
+.editor-shell > .card-heading { position: sticky; top: 0; background: var(--surface-card); z-index: 2; }
+.command-disclosure > summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+.command-disclosure[open] > summary { margin-bottom: 12px; }
+.editor-footer { position: sticky; bottom: -1px; background: var(--surface-card); padding-block: 12px; border-top: 1px solid var(--line-soft); }
+@media (max-width: 1180px) { .editor-shell { position: static; max-height: none; } }
+</style>

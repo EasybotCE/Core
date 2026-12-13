@@ -5,32 +5,40 @@ import type { Entry } from '../../../models'
 import { api } from '../../../shared/api'
 import { confirmAction, useAction } from '../../../shared/ui/feedback'
 import UiModal from '../../../shared/ui/UiModal.vue'
+import CommandRuleEditor from './CommandRuleEditor.vue'
+import { legacyIdentityRule, legacyIdentityAtLimit, newIdentityRule, countIdentityRules, readIdentityRule, type IdentityRule } from '../identityRules'
+import { jsonErrorPosition } from '../commandPresentation'
 import ActionButton from '../../../shared/ui/ActionButton.vue'
 const props = defineProps<{ serverId: string; open: boolean; entry: Entry | null }>()
 const emit = defineEmits<{ close: []; dirty: [value: boolean] }>()
 const client = useQueryClient()
 const adapters = useQuery({ queryKey: ['adapters'], queryFn: api.adapters })
+const groups = useQuery({ queryKey: computed(() => ['server-groups', props.serverId]), queryFn: () => api.groups(props.serverId) })
+const conversations = computed(() => groups.data.value?.filter(item => item.linked) ?? [])
+const loadedLegacy = shallowRef(false)
+const rule = computed(() => readIdentityRule(parsed.value?.rule))
+const jsonError = computed(() => jsonErrorPosition(raw.value))
+function updateRule(value: IdentityRule) { if (parsed.value) raw.value = JSON.stringify({ ...parsed.value, rule: value }, null, 2) }
+async function refreshOptions() { await refresh.run('刷新身份选项', () => Promise.all([adapters.refetch({ throwOnError: true }), groups.refetch({ throwOnError: true })])) }
 const save = useAction(), refresh = useAction()
 const name = shallowRef(''), enabled = shallowRef(true), raw = shallowRef('{}'), baseline = shallowRef(''), advanced = shallowRef(false), validationError = shallowRef('')
 const parsed = computed<Record<string, unknown> | null>(() => {
   try { const value = JSON.parse(raw.value); return value && typeof value === 'object' && !Array.isArray(value) ? value : null } catch { return null }
 })
-const members = computed<Record<string, unknown>[]>(() => Array.isArray(parsed.value?.members) && parsed.value.members.every(member => member && typeof member === 'object' && !Array.isArray(member)) ? parsed.value.members as Record<string, unknown>[] : [])
-function setMembers(value: Record<string, unknown>[]) { if (parsed.value) raw.value = JSON.stringify({ ...parsed.value, members: value }, null, 2) }
-function updateMember(index: number, key: string, event: Event) {
-  setMembers(members.value.map((member, position) => position === index ? { ...member, [key]: (event.target as HTMLInputElement).value } : member))
-}
-function addMember() { setMembers([...members.value, { adapterId: adapters.data.value?.[0]?.id ?? '', platform: 'qq', userId: '', role: '' }]) }
-function removeMember(index: number) { setMembers(members.value.filter((_, position) => position !== index)) }
 const snapshot = () => JSON.stringify([name.value, enabled.value, raw.value])
 const dirty = computed(() => props.open && snapshot() !== baseline.value)
 watch(() => [props.open, props.entry] as const, ([open]) => {
   if (!open) return
   name.value = props.entry?.name ?? ''
   enabled.value = props.entry?.enabled ?? true
-  raw.value = props.entry?.detail ?? JSON.stringify({ members: [{ adapterId: adapters.data.value?.[0]?.id ?? '', platform: 'qq', userId: '', role: '' }] }, null, 2)
+  raw.value = props.entry?.detail ?? JSON.stringify({ rule: newIdentityRule('all') }, null, 2)
+  loadedLegacy.value = Array.isArray(parsed.value?.members) && !parsed.value?.rule
+  if (loadedLegacy.value && parsed.value && (parsed.value.members as unknown[]).every(member => member && typeof member === 'object' && !Array.isArray(member))) {
+    const { members, ...rest } = parsed.value
+    raw.value = JSON.stringify({ ...rest, rule: legacyIdentityRule(members as Record<string, unknown>[]) }, null, 2)
+  }
   validationError.value = ''
-  advanced.value = !parsed.value || !members.value.length
+  advanced.value = !parsed.value || !rule.value
   baseline.value = snapshot()
 }, { immediate: true })
 watch(dirty, value => emit('dirty', value), { immediate: true })
@@ -42,68 +50,36 @@ async function close() {
 async function submit() {
   validationError.value = ''
   if (!name.value.trim()) { validationError.value = '请填写身份名称。'; return }
-  if (!parsed.value || !members.value.length || members.value.length > 1000) { validationError.value = '身份配置必须是有效 JSON 对象，并包含 1–1000 条成员规则。'; return }
-  if (members.value.some(member => !member.adapterId || !['qq', 'qqbot'].includes(String(member.platform)) || (!member.userId && !member.role) || (member.role && !['admin', 'owner'].includes(String(member.role))))) { validationError.value = '每条规则必须填写适配器、平台，以及用户 ID 或管理角色。'; return }
+  if (!parsed.value || !rule.value) { validationError.value = '请提供有效的规则树。'; return }
+  const legacy = loadedLegacy.value ? legacyIdentityAtLimit(rule.value) : undefined
+  if (!legacy && countIdentityRules(rule.value) > 1000) { validationError.value = '规则树最多包含 1000 个节点。'; return }
+  const { rule: _rule, ...otherFields } = parsed.value
+  const config = legacy ? { ...otherFields, ...legacy } : parsed.value
   const serverId = props.serverId, entry = props.entry
-  const payload = { kind: 'command-identities', name: name.value.trim(), enabled: enabled.value, detail: JSON.stringify(parsed.value) }
+  const payload = { kind: 'command-identities', name: name.value.trim(), enabled: enabled.value, detail: JSON.stringify(config) }
   const result = await save.run('保存命令身份', () => entry ? api.updateRecord(serverId, 'command-identities', entry.id, payload) : api.createRecord(serverId, 'command-identities', payload), '命令身份已保存')
   if (result.ok) { baseline.value = snapshot(); emit('close'); await client.invalidateQueries({ queryKey: ['command-identities', serverId] }) }
 }
 </script>
 
 <template>
-  <UiModal :open="open" :title="entry ? '编辑命令身份' : '新建命令身份'" description="身份只在当前服务器有效。任意一条成员规则匹配即可获得此身份。" :wide="true" :busy="save.pending.value" @close="close">
+  <UiModal :open="open" :title="entry ? '编辑命令身份' : '新建命令身份'" description="身份只在当前服务器有效。使用逻辑组组合成员、会话和绑定条件。" :wide="true" :busy="save.pending.value" @close="close">
     <form class="card-form identity-form" @submit.prevent="submit">
       <fieldset :disabled="save.pending.value">
         <div class="identity-basics">
           <label>身份名称<input v-model="name" required maxlength="100" placeholder="例如：服务器维护组"></label>
           <label class="check-line"><input v-model="enabled" type="checkbox">启用身份</label>
         </div>
-        <div class="section-heading">
-          <h3>成员规则</h3>
-          <ActionButton :disabled="!parsed || members.length >= 1000" @click="addMember">添加成员规则</ActionButton>
-        </div>
-        <p class="muted">同一规则内的条件需要全部匹配。指定用户时可不限制角色；只选择角色时匹配该适配器和平台下的对应角色。</p>
-        <p v-if="adapters.isPending.value" class="loading-line" role="status">读取适配器…</p>
-        <div v-if="adapters.isError.value" class="inline-error" role="alert">
-          <span>{{ adapters.error.value?.message }}</span>
-          <ActionButton size="sm" :busy="refresh.pending.value" @click="refresh.run('刷新适配器', () => adapters.refetch({ throwOnError: true }))">重试</ActionButton>
-        </div>
-        <p v-else-if="!adapters.isPending.value && !adapters.data.value?.length" class="inline-error">尚无适配器，请先添加适配器，再配置成员规则。</p>
-        <article v-for="(member, index) in members" :key="index" class="member-rule">
-          <header>
-            <b>成员规则 {{ index + 1 }}</b>
-            <ActionButton size="sm" variant="danger" @click="removeMember(index)">移除规则</ActionButton>
-          </header>
-          <div class="member-fields">
-            <label>适配器
-              <select :value="member.adapterId" required @change="updateMember(index, 'adapterId', $event)">
-                <option value="">请选择适配器</option>
-                <option v-if="member.adapterId && !adapters.data.value?.some(item => item.id === member.adapterId)" :value="String(member.adapterId)">原适配器 · {{ member.adapterId }}</option>
-                <option v-for="adapter in adapters.data.value" :key="adapter.id" :value="adapter.id">{{ adapter.name }} · {{ adapter.id }}</option>
-              </select>
-            </label>
-            <label>平台
-              <select :value="member.platform" @change="updateMember(index, 'platform', $event)">
-                <option value="qq">QQ（qq）</option>
-                <option value="qqbot">QQ 官方机器人（qqbot）</option>
-              </select>
-            </label>
-            <label>用户 ID<input :value="member.userId" maxlength="128" :required="!member.role" placeholder="不限制角色时必填" @input="updateMember(index, 'userId', $event)"></label>
-            <label>平台角色
-              <select :value="member.role || ''" @change="updateMember(index, 'role', $event)">
-                <option value="">不限制角色（需填写用户 ID）</option>
-                <option value="admin">管理员</option>
-                <option value="owner">群主</option>
-              </select>
-            </label>
-          </div>
-        </article>
-        <p v-if="!members.length" class="empty-state">请添加至少一条成员规则；原 JSON 无法识别时，可展开高级配置修正。</p>
+        <h3>权限规则树</h3>
+        <p v-if="loadedLegacy" class="notice-warning">旧成员配置已按“满足任意成员”载入。保存后仅此身份使用规则树，其他身份保持原格式。</p>
+        <p v-if="adapters.isError.value || groups.isError.value" class="inline-error" role="alert">{{ adapters.error.value?.message || groups.error.value?.message }}</p>
+        <ActionButton v-if="adapters.isError.value || groups.isError.value" size="sm" :busy="refresh.pending.value" @click="refreshOptions">重试</ActionButton>
+        <p v-if="!rule" class="inline-error">规则结构无效，请展开高级配置修正。</p>
+        <CommandRuleEditor v-if="rule" :rule="rule" :adapters="adapters.data.value ?? []" :conversations="conversations" @update:rule="updateRule" />
         <details :open="advanced" class="editor-section advanced-json" @toggle="advanced = ($event.target as HTMLDetailsElement).open">
           <summary>高级身份 JSON（可选）</summary>
           <label>完整身份配置<textarea v-model="raw" rows="10" spellcheck="false" class="code-input" :aria-invalid="!parsed"></textarea></label>
-          <p class="muted">未展示的身份字段和成员字段会保留。</p>
+          <p v-if="jsonError" class="inline-error" role="alert">{{ jsonError }}</p><p class="muted">最多 5 层、1000 个节点。空组、未知条件或绑定查询失败均拒绝授权。最终由后端验证规则。</p>
         </details>
         <p v-if="validationError || save.error.value" class="inline-error" role="alert">{{ validationError || save.error.value }}</p>
         <footer class="identity-footer">

@@ -594,10 +594,23 @@
 
 .instance-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(260px, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 270px);
   align-items: start;
   gap: var(--space-4);
 }
+
+.instance-status-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  color: var(--text-subtle);
+  font-size: var(--text-caption);
+}
+
+.instance-status-line b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.instance-status-line > button { margin-left: auto; }
+.instance-grid.console-expanded { grid-template-columns: minmax(0, 1fr); }
 
 .single-grid {
   grid-template-columns: 1fr;
@@ -606,7 +619,13 @@
 .instance-journal {
   min-width: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  height: max(520px, calc(100dvh - 324px));
 }
+
+.instance-journal > .journal-output { flex: 1; height: auto; min-height: 230px; }
+.instance-journal > :not(.journal-output) { flex-shrink: 0; }
 
 .instance-side {
   display: grid;

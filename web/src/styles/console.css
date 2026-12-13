@@ -199,12 +199,22 @@
 }
 
 .journal-output {
-  height: 340px;
+  height: clamp(380px, calc(100dvh - 370px), 1100px);
   overflow: auto;
   padding: 10px 0;
   background: var(--terminal-bg);
   color: var(--terminal-text);
   font: var(--text-caption)/1.7 var(--font-mono);
+}
+
+.console-history-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 16px;
+  color: var(--text-subtle);
+  font-size: var(--text-caption);
 }
 
 .journal-output .log-player {

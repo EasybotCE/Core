@@ -8,6 +8,9 @@ import ActionButton from '../../../shared/ui/ActionButton.vue'
 import StateBlock from '../../../shared/ui/StateBlock.vue'
 import StatusPill from '../../../shared/ui/StatusPill.vue'
 import { getPermissionMeta, resourceStatusMeta } from '../../resources/resourceMeta'
+import { RouterLink } from 'vue-router'
+import PluginConfigFields from '../../resources/PluginConfigFields.vue'
+import { configObject, configFieldErrors } from '../../resources/pluginConfig'
 import PluginPages from './PluginPages.vue'
 
 const props = defineProps<{ serverId: string }>()
@@ -19,6 +22,9 @@ const pluginBindings = useQuery({ queryKey: computed(() => ['server-plugins', pr
 
 const templateAction = useAction()
 const pluginAction = useAction()
+
+const pluginDependencies = computed(() => (pluginDetail.data.value?.dependencies ?? []).map(dependency => ({ ...dependency, installed: plugins.data.value?.find(item => item.id === dependency.id) })))
+const missingGrants = computed(() => (pluginDetail.data.value?.permissions ?? []).filter(permission => !granted.value.includes(permission)))
 
 const byTemplate = computed(() => new Map((bindings.data.value ?? []).map(binding => [binding.templateId, binding])))
 const byPlugin = computed(() => new Map((pluginBindings.data.value ?? []).map(binding => [binding.pluginId, binding])))
@@ -82,8 +88,12 @@ async function savePlugin() {
   configError.value = ''
   let config: Record<string, unknown> | undefined
   if (configText.value.trim()) {
-    try { config = JSON.parse(configText.value) as Record<string, unknown> } catch { configError.value = '配置必须是合法 JSON'; return }
+    const parsed = configObject(configText.value)
+    if (!parsed) { configError.value = '配置必须是合法 JSON 对象'; return }
+    config = parsed
   }
+  const errors = configFieldErrors(configText.value, pluginDetail.data.value?.configSchema)
+  if (errors.length) { configError.value = errors.join('、'); return }
   const result = await pluginAction.run('保存服务器插件授权', async () => {
     await api.saveServerPlugin(props.serverId, editingPlugin.value, {
       enabled: true,
@@ -125,13 +135,14 @@ async function removePlugin(id: string) {
           :empty="!resources.data.value?.length"
           loading-text="读取模板…"
           empty-title="尚无已安装模板"
-          empty-description="请先在全局“图片模板”页面导入或创建模板，再在此处按服务器启用。"
+          empty-description="先导入或创建模板，再为当前服务器启用。"
           :retrying="resources.isFetching.value"
           @retry="resources.refetch()"
         >
           <template #empty-icon>
             <Image :size="24" aria-hidden="true" />
           </template>
+          <div class="row-actions"><RouterLink to="/templates" class="text-link">导入模板与检查渲染环境</RouterLink></div>
           <div class="server-template-grid">
             <article v-for="item in resources.data.value" :key="item.id" class="server-template-card">
               <div class="server-plugin-head">
@@ -190,6 +201,7 @@ async function removePlugin(id: string) {
           <template #empty-icon>
             <Puzzle :size="24" aria-hidden="true" />
           </template>
+          <div class="row-actions"><RouterLink to="/plugins" class="text-link">导入插件与检查依赖</RouterLink></div>
           <div class="server-plugin-split">
             <div class="card-stack">
               <article
@@ -253,6 +265,7 @@ async function removePlugin(id: string) {
               >
                 <template v-if="pluginDetail.data.value">
                   <div class="card-stack">
+                    <div v-if="pluginDependencies.length" class="editor-section"><h4>依赖检查</h4><p v-if="plugins.isError.value" class="inline-error">依赖安装状态读取失败</p><ul v-else><li v-for="dependency in pluginDependencies" :key="dependency.id"><b>{{ dependency.id }}</b> · {{ dependency.required ? '必需' : '可选' }} · {{ plugins.isPending.value ? '检查中' : dependency.installed ? `已安装 v${dependency.installed.version || '未知'}` : '尚未安装' }}<span v-if="dependency.version"> · 要求 {{ dependency.version }}（版本约束由运行时校验）</span> <RouterLink :to="{ path: '/plugins', query: { pluginId: dependency.id } }" class="text-link">{{ dependency.installed ? '查看依赖' : '前往导入' }}</RouterLink></li></ul></div>
                     <b>授予权限</b>
                     <p v-if="!pluginDetail.data.value.permissions.length" class="muted">该插件未声明任何宿主权限。</p>
                     <div v-else class="grant-grid">
@@ -270,6 +283,7 @@ async function removePlugin(id: string) {
                         </span>
                       </label>
                     </div>
+                    <p v-if="missingGrants.length" class="notice-warning">尚未授予 {{ missingGrants.length }} 项声明权限，相关功能调用会受限。请按实际需要授权。</p>
                     <p class="muted">未勾选的权限不会暴露给插件；网络访问即使勾选也必须填写白名单。</p>
                   </div>
 
@@ -278,6 +292,7 @@ async function removePlugin(id: string) {
                       <textarea v-model="allowedHosts" rows="3" placeholder="example.com"></textarea>
                       <small class="field-hint">插件 HTTP 默认全部拒绝；只放行此处列出的主机。</small>
                     </label>
+                    <PluginConfigFields v-model="configText" :schema="pluginDetail.data.value.configSchema" />
                     <label>绑定配置（JSON，可选）
                       <textarea v-model="configText" rows="5" spellcheck="false" class="code-input" placeholder="{}" :aria-invalid="Boolean(configError)"></textarea>
                     </label>

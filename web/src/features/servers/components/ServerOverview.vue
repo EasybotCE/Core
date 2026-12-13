@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useQuery } from '@tanstack/vue-query'
-import { Users, RadioTower, Network, Clock3, RefreshCw } from '@lucide/vue'
+import { RefreshCw } from '@lucide/vue'
 import { api, type BridgeSnapshot, type ServerView } from '../../../shared/api'
 import { useAction } from '../../../shared/ui/feedback'
 import { relativeTime, absoluteTime } from '../../../shared/ui/relativeTime'
@@ -11,10 +11,16 @@ import StatusPill from '../../../shared/ui/StatusPill.vue'
 import LogMessage from '../../../shared/ui/LogMessage.vue'
 import { tokenizeLog } from '../../../shared/ui/logHighlight'
 
+import { createConsoleHistory } from '../consoleHistory'
+
 const props = defineProps<{ server: ServerView; snapshot?: BridgeSnapshot }>()
 const paused = ref(false)
 const follow = ref(true)
 const output = ref<HTMLElement>()
+const commandInput = useTemplateRef<HTMLInputElement>('commandInput')
+const history = createConsoleHistory()
+const sideOpen = shallowRef(false)
+const clearedAt = shallowRef(0)
 const refresh = useAction()
 const copy = useAction()
 const consoleAction = useAction()
@@ -31,7 +37,7 @@ const logs = useQuery({
 const playerCount = computed(() =>
   online.value ? (props.snapshot?.players.summary.online ?? (connection.value.playersKnown ? connection.value.onlinePlayers : null)) : null,
 )
-const events = computed(() => [...(logs.data.value?.items ?? [])].reverse())
+const events = computed(() => [...(logs.data.value?.items ?? [])].filter(log => !clearedAt.value || Date.parse(log.time) > clearedAt.value).reverse())
 const profile = computed(() => props.snapshot?.profile.data ?? {})
 // 心跳用相对时间显示，完整时间保留在 title 与读屏文案中。
 const heartbeatRelative = computed(() => relativeTime(connection.value.lastSeenAt) || '尚无心跳')
@@ -59,6 +65,7 @@ function pushEntry(tone: 'input' | 'output' | 'error', text: string) {
 async function submitCommand() {
   const text = command.value.trim()
   if (!text || !online.value || consoleAction.pending.value) return
+  history.add(text)
   pushEntry('input', text)
   const result = await consoleAction.run('执行服务器指令', () => api.serverConsole(props.server.id, text), '指令已执行')
   if (result.ok) {
@@ -69,7 +76,15 @@ async function submitCommand() {
     pushEntry('error', consoleAction.error.value || '指令执行失败')
   }
   await nextTick()
+  if (commandInput.value?.getClientRects().length) commandInput.value.focus()
   if (follow.value) output.value?.scrollTo({ top: output.value.scrollHeight, behavior: 'auto' })
+}
+
+function clearOutput() { clearedAt.value = Date.now(); consoleEntries.value = [] }
+function recall(direction: 'previous' | 'next') { command.value = history.move(direction, command.value) }
+function commandKey(event: KeyboardEvent) {
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); recall(event.key === 'ArrowUp' ? 'previous' : 'next') }
 }
 
 function time(value?: string) {
@@ -114,43 +129,15 @@ function copyEvents() {
 
 <template>
   <div class="instance-overview">
-    <div class="instance-metrics">
-      <article class="metric-card">
-        <Users :size="19" aria-hidden="true" />
-        <div>
-          <span>在线玩家</span>
-          <strong>{{ playerCount ?? '—' }}<small v-if="playerCount !== null">位</small></strong>
-        </div>
-        <i :class="online ? 'indicator-online' : 'indicator-offline'" role="img" :aria-label="online ? '插件在线' : '插件离线'" />
-      </article>
-      <article class="metric-card">
-        <Network :size="19" aria-hidden="true" />
-        <div>
-          <span>关联会话</span>
-          <strong>{{ server.groupCount }}<small>个</small></strong>
-        </div>
-        <RouterLink :to="`/servers/${server.id}/groups`" class="text-link">管理</RouterLink>
-      </article>
-      <article class="metric-card">
-        <RadioTower :size="19" aria-hidden="true" />
-        <div>
-          <span>Bridge 插件</span>
-          <strong class="metric-version">{{ connection.pluginVersion || '尚未上报' }}</strong>
-        </div>
-      </article>
-      <article class="metric-card">
-        <Clock3 :size="19" aria-hidden="true" />
-        <div>
-          <span>最近心跳</span>
-          <strong class="metric-time" :title="heartbeatAbsolute">
-            <time v-if="connection.lastSeenAt" :datetime="connection.lastSeenAt">{{ heartbeatRelative }}</time>
-            <span v-else>尚无心跳</span>
-          </strong>
-        </div>
-      </article>
+    <div class="instance-status-line">
+      <span>在线玩家 <b>{{ playerCount ?? '未知' }}</b></span>
+      <RouterLink :to="`/servers/${server.id}/groups`">关联会话 <b>{{ server.groupCount }}</b></RouterLink>
+      <span>插件 <b>{{ connection.pluginVersion || '未上报' }}</b></span>
+      <span :title="heartbeatAbsolute">心跳 <time v-if="connection.lastSeenAt" :datetime="connection.lastSeenAt">{{ heartbeatRelative }}</time><span v-else>未上报</span></span>
+      <ActionButton size="sm" :aria-expanded="sideOpen" aria-controls="server-side" @click="sideOpen = !sideOpen">{{ sideOpen ? '收起玩家与画像' : '玩家与画像' }}</ActionButton>
     </div>
 
-    <div class="instance-grid">
+    <div class="instance-grid" :class="{ 'console-expanded': !sideOpen }">
       <section class="work-card instance-journal">
         <header class="card-heading">
           <div>
@@ -167,6 +154,7 @@ function copyEvents() {
           <div class="row-actions">
             <ActionButton :aria-pressed="paused" @click="paused = !paused">{{ paused ? '恢复更新' : '暂停更新' }}</ActionButton>
             <ActionButton :aria-pressed="follow" @click="follow = !follow">{{ follow ? '跟随末尾：开' : '跟随末尾：关' }}</ActionButton>
+            <ActionButton :disabled="consoleAction.pending.value || (!events.length && !consoleEntries.length)" @click="clearOutput">清空显示</ActionButton>
             <ActionButton :busy="copy.pending.value" :disabled="!events.length" @click="copyEvents">复制</ActionButton>
           </div>
         </div>
@@ -192,7 +180,9 @@ function copyEvents() {
         <form class="console-command" @submit.prevent="submitCommand">
           <span class="console-prompt" aria-hidden="true">›</span>
           <input
+            ref="commandInput"
             v-model="command"
+            @keydown="commandKey"
             :disabled="!online || consoleAction.pending.value"
             :placeholder="online ? '输入服务器指令，例如 say 你好 或 list' : '插件未接入，无法执行指令'"
             aria-label="服务器控制台指令"
@@ -202,6 +192,11 @@ function copyEvents() {
           >
           <ActionButton type="submit" variant="primary" :busy="consoleAction.pending.value" :disabled="!online || !command.trim()">发送</ActionButton>
         </form>
+        <div class="console-history-controls">
+          <ActionButton size="sm" :disabled="!online || consoleAction.pending.value" @click="recall('previous')">上一条</ActionButton>
+          <ActionButton size="sm" :disabled="!online || consoleAction.pending.value" @click="recall('next')">下一条</ActionButton>
+          <small>↑ ↓ 回溯指令，清空显示保留持久日志</small>
+        </div>
         <p v-if="commandHint" class="console-hint">{{ commandHint }}</p>
         <footer class="journal-footer">
           <span role="status">{{ paused ? '自动更新已暂停' : online ? '每 5 秒自动更新' : '等待插件接入' }}</span>
@@ -209,7 +204,7 @@ function copyEvents() {
         </footer>
       </section>
 
-      <aside class="instance-side">
+      <aside v-show="sideOpen" id="server-side" class="instance-side">
         <section class="work-card">
           <header class="card-heading"><h2>插件上报画像</h2></header>
           <p v-if="snapshot?.profile.error" class="inline-error" role="status">{{ snapshot.profile.error }}</p>

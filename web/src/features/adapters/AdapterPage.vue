@@ -7,6 +7,7 @@ import ActionButton from '../../shared/ui/ActionButton.vue'
 import PageHeader from '../../shared/ui/PageHeader.vue'
 import StateBlock from '../../shared/ui/StateBlock.vue'
 import StatusPill from '../../shared/ui/StatusPill.vue'
+import ContextLogPanel from '../../shared/ui/ContextLogPanel.vue'
 import UiModal from '../../shared/ui/UiModal.vue'
 import { confirmAction, reportAction, useAction } from '../../shared/ui/feedback'
 import { resolveStatus } from '../../shared/ui/status'
@@ -106,9 +107,12 @@ const saveAdapter = useMutation({
     await client.invalidateQueries({ queryKey: ['adapters'] })
   },
 })
+const logsOpen = ref(false)
 const action = useMutation({
-  mutationFn: ({ id, stop }: { id: string; stop: boolean }) =>
-    reportAction(stop ? '停止适配器' : '启动适配器', () => (stop ? api.stopAdapter(id) : api.startAdapter(id)), stop ? '已请求停止适配器' : '已请求启动，请查看连接状态'),
+  mutationFn: ({ id, stop }: { id: string; stop: boolean }) => {
+    logsOpen.value = true
+    return reportAction(stop ? '停止适配器' : '启动适配器', () => (stop ? api.stopAdapter(id) : api.startAdapter(id)), stop ? '已请求停止适配器' : '已请求启动，请查看连接状态')
+  },
   onSuccess: async () => {
     await client.invalidateQueries({ queryKey: ['adapter-statuses'] })
   },
@@ -406,6 +410,8 @@ function refreshAdapters() {
                 </span>
               </div>
 
+              <div class="row-actions"><ActionButton size="sm" :aria-expanded="logsOpen" @click="logsOpen = !logsOpen">{{ logsOpen ? '收起运行日志' : '查看连接与运行日志' }}</ActionButton><RouterLink :to="{ path: '/logs', query: { adapterId: selectedAdapter.id } }" class="text-link">查看完整日志</RouterLink></div>
+              <ContextLogPanel v-if="logsOpen" :key="selectedAdapter.id" :adapter-id="selectedAdapter.id" />
               <pre v-if="testResult" class="test-result" aria-live="polite">{{ testResult }}</pre>
               <p v-if="testAction.error.value" class="inline-error" role="alert">{{ testAction.error.value.message }}</p>
               <p v-if="groups.data.value?.notice" class="notice">{{ groups.data.value.notice }}</p>
