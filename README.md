@@ -70,6 +70,7 @@ node build.mjs
 | `cmd/EasybotCE` | 守护进程及管理 Web 服务入口 |
 | `internal/` | 配置、存储、适配器、运行日志和版本化管理 API |
 | `web/` | Vue 3、TypeScript、Vite 管理台（原生 CSS） |
+| `assets/` | 图标源文件与 Windows 图标资源 |
 | `.github/workflows/` | CI 工作流 |
 | `docs/WEBUI.md` | 控制台结构、技术栈与前端实现边界 |
 | `docs/SERVER_SCOPE.md` | 服务器作用域数据与 API 契约 |
