@@ -26,7 +26,7 @@ export const api = {
   session: () => request<Session>('/api/v1/auth/session'),
   login: (password: string) => request<{ authenticated: boolean }>('/api/v1/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
   logout: () => request<void>('/api/v1/auth/logout', { method: 'POST' }),
-  dashboard: () => request<{ counts: Record<string, number>; recent: import('../../models').LogEntry[]; uptime: string }>('/api/v1/dashboard/data'),
+  dashboard: () => request<{ counts: Record<string, number>; recent: import('../../models').LogEntry[]; uptime: string; uptimeSeconds?: number; startedAt?: string }>('/api/v1/dashboard/data'),
   templates: () => request<ManagedResource[]>('/api/v1/templates'),
   importTemplate: (file: File) => { const body = new FormData(); body.append('file', file); return request<ManagedResource>('/api/v1/templates/import', { method: 'POST', body }) },
   templateRuntime: () => request<{ available: boolean; executable?: string; error?: string }>('/api/v1/templates/runtime'),

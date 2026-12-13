@@ -111,69 +111,179 @@ async function reloadDependencies() {
 
 <template>
   <section v-if="open" class="work-card editor-shell" aria-label="命令编辑器">
-    <header class="card-heading"><div><h2>{{ entry ? '编辑命令' : '新建命令' }}</h2><p>{{ dirty ? '有未保存修改' : '按分区填写当前服务器的命令策略' }}</p></div><ActionButton :disabled="save.pending.value" @click="close">关闭编辑</ActionButton></header>
+    <header class="card-heading">
+      <div>
+        <h2>{{ entry ? '编辑命令' : '新建命令' }}</h2>
+        <p>{{ dirty ? '有未保存修改' : '按分区填写当前服务器的命令策略' }}</p>
+      </div>
+      <ActionButton :disabled="save.pending.value" @click="close">关闭编辑</ActionButton>
+    </header>
     <form class="card-form" @submit.prevent="submit">
       <fieldset :disabled="save.pending.value" class="editor-fields">
-        <section class="editor-section"><h3>基本信息</h3><div class="field-grid">
-          <label>命令名称<input v-model="name" required maxlength="100" placeholder="例如：服务器问候"></label>
-          <label class="check-line"><input v-model="enabled" type="checkbox">启用此命令</label>
-        </div><fieldset :disabled="!parsed" class="field-grid">
-          <label>关键词 / 正则表达式<input v-model="keyword" required placeholder="hello"></label><label>命令前缀<input v-model="prefix" placeholder="/，留空表示无前缀"></label>
-          <label>匹配方式<select v-model="match"><option value="exact">精确关键词</option><option value="regex">正则表达式（Go RE2）</option></select></label>
-          <label>别名（每行一个）<textarea v-model="aliasesText" rows="2" :aria-invalid="match === 'regex' && aliases.length > 0" placeholder="hi&#10;你好"></textarea><small>{{ match === 'regex' ? '正则命令不支持别名，保存前请清空。' : '关键词和别名都不能包含空白字符，最多 32 个别名。' }}</small></label>
-        </fieldset></section>
-        <fieldset :disabled="!parsed" class="editor-section"><h3>作用范围</h3><p class="muted">仅列出当前服务器已关联的会话。每类不勾选表示不限，各类条件同时生效。</p>
-          <div v-if="groups.isPending.value" class="loading-line" role="status">读取已关联会话…</div>
-          <div v-else-if="groups.isError.value" class="inline-error" role="alert">{{ groups.error.value?.message }} <ActionButton :busy="refresh.pending.value" @click="reloadDependencies">重试</ActionButton></div>
-          <p v-else-if="!linkedGroups.length" class="empty-state">尚未关联会话。请先在“会话关联”中添加，保存配置后仍需关联并启用会话才会生效。</p>
-          <div v-else class="scope-grid">
-            <fieldset><legend>适配器</legend><label v-for="id in adapterOptions" :key="id" class="check-line"><input v-model="adapterIds" type="checkbox" :value="id">{{ id }}</label></fieldset>
-            <fieldset><legend>会话类型</legend><label v-for="kind in typeOptions" :key="kind" class="check-line"><input v-model="peerTypes" type="checkbox" :value="kind">{{ typeLabels[kind] ?? kind }}</label></fieldset>
-            <fieldset><legend>会话</legend><label v-for="group in peerOptions" :key="group.peerId" class="check-line"><input v-model="peerIds" type="checkbox" :value="group.peerId"><span>{{ group.name || group.peerId }}<small>{{ typeLabels[group.peerType] ?? group.peerType }} · {{ group.peerId }}</small></span></label></fieldset>
+        <section class="editor-section">
+          <h3>基本信息</h3>
+          <div class="field-grid">
+            <label>命令名称<input v-model="name" required maxlength="100" placeholder="例如：服务器问候"></label>
+            <label class="check-line"><input v-model="enabled" type="checkbox">启用此命令</label>
           </div>
-          <p v-if="!groups.isPending.value && !groups.isError.value" class="scope-summary">当前范围覆盖 {{ effectiveGroups.length }} 个已关联会话；其中 {{ effectiveGroups.filter(group => group.enabled && group.commandsEnabled).length }} 个已启用会话与命令开关，最终还受会话命令白名单限制。</p>
-          <div v-if="staleScope.length && !groups.isPending.value && !groups.isError.value" class="inline-error">原配置含已不在关联目录中的范围：{{ staleScope.join('、') }}。保存时会保留。<ActionButton @click="clearStaleScope">清理这些范围限制</ActionButton></div>
-        </fieldset>
-        <fieldset :disabled="!parsed" class="editor-section"><h3>权限与身份</h3><div class="field-grid">
-          <label>允许执行的人<select v-model="permission"><option value="all">所有人</option><option value="admin">平台管理员或群主</option><option value="owner">仅平台群主</option><option value="custom">自定义命令身份</option></select></label>
-          <label v-if="permission === 'custom'">当前服务器命令身份<select v-model="identityId" required><option value="">请选择身份</option><option v-if="identityMissing" :value="identityId">已失效身份 · {{ identityId }}</option><option v-for="identity in identities.data.value" :key="identity.id" :value="identity.id">{{ identity.name }}{{ identity.enabled ? '' : '（已停用，执行将拒绝）' }}</option></select><small v-if="identities.isPending.value">正在读取身份…</small><small v-else-if="!identities.data.value?.length">请在下方“命令身份”中创建成员规则。</small></label>
-          <label>限定发送者 ID（每行一个，可选）<textarea v-model="usersText" rows="2" placeholder="留空表示不限发送者 ID"></textarea><small>此限制会与上方权限同时检查。</small></label>
-        </div><div v-if="identities.isError.value" class="inline-error" role="alert">身份读取失败：{{ identities.error.value?.message }} <ActionButton :busy="refresh.pending.value" @click="reloadDependencies">重试</ActionButton></div></fieldset>
-        <fieldset :disabled="!parsed" class="editor-section"><h3>参数与限流</h3><div class="field-grid limits-grid">
-          <label>最少参数<input v-model.number="minArgs" type="number" min="0" max="32" step="1" required></label><label>最多参数<input v-model.number="maxArgs" type="number" :min="Number(minArgs) || 0" max="32" step="1" required></label>
-          <label>用户冷却（秒）<input v-model.number="userCooldown" type="number" min="0" max="86400" step="1" required></label><label>会话冷却（秒）<input v-model.number="peerCooldown" type="number" min="0" max="86400" step="1" required></label><label>每分钟限额<input v-model.number="perMinute" type="number" min="1" max="600" step="1" required></label>
-        </div><p class="muted">冷却填 0 表示关闭；最多参数填 0 表示不接受参数。每分钟限额允许 1–600 次。</p></fieldset>
-        <fieldset :disabled="!parsed" class="editor-section"><h3>命令动作</h3><label class="check-line"><input v-model="requireBinding" type="checkbox">仅已绑定该服务器的玩家可用</label><small>开启后，未绑定的发送者不会执行，并记录为 binding_required。</small><label>动作类型<select v-model="actionType"><option value="text">文本回复</option><option value="image-template">渲染图片模板</option></select></label><template v-if="actionType === 'image-template'"><label>图片模板<select :value="selectedTemplate" @change="patch('action',{...actionConfig,type:'image-template',templateId:($event.target as HTMLSelectElement).value,itemKey:''})"><option value="">请选择已导入的模板</option><option v-for="item in templates.data.value" :key="item.id" :value="item.id">{{ item.name }} · {{ item.id }}</option></select></label><label>子模板 key<input :value="selectedItem" required placeholder="例如 status" @input="selectedItem = ($event.target as HTMLInputElement).value"></label><label class="check-line"><input v-model="fallbackEnabled" type="checkbox">图片渲染或投递失败时回退为文本</label><label v-if="fallbackEnabled">回退文本<textarea v-model="fallbackText" rows="3" maxlength="4000" placeholder="模板不可用时发送此文本"></textarea></label><small v-if="templates.isError.value" class="inline-error">模板列表读取失败：{{ templates.error.value?.message }}</small></template><template v-else><label>回复模板<textarea v-model="reply" required rows="5" placeholder="你好，{sender}"></textarea><small>{{ replyBytes }} / 4000 字节。支持 {sender}、{senderId}、{peerId}、{args} 和 {arg1}–{arg32}。</small></label></template></fieldset>
-        <details :open="advanced" class="editor-section advanced-json" @toggle="advanced = ($event.target as HTMLDetailsElement).open"><summary>高级 JSON（可选）</summary><p class="muted">与上方字段同步。未展示的原有字段会保留；无效 JSON 需先修正才能使用结构化表单。</p><label>完整命令配置<textarea v-model="raw" rows="14" spellcheck="false" :aria-invalid="!parsed"></textarea></label><p v-if="!parsed" class="inline-error" role="alert">请输入有效的 JSON 对象，不能是数组或 null。</p></details>
+          <fieldset :disabled="!parsed" class="field-grid">
+            <label>关键词 / 正则表达式<input v-model="keyword" required placeholder="hello"></label>
+            <label>命令前缀<input v-model="prefix" placeholder="/，留空表示无前缀"></label>
+            <label>匹配方式
+              <select v-model="match">
+                <option value="exact">精确关键词</option>
+                <option value="regex">正则表达式（Go RE2）</option>
+              </select>
+            </label>
+            <label>别名（每行一个）
+              <textarea v-model="aliasesText" rows="2" :aria-invalid="match === 'regex' && aliases.length > 0" placeholder="hi&#10;你好"></textarea>
+              <small class="field-hint">{{ match === 'regex' ? '正则命令不支持别名，保存前请清空。' : '关键词和别名都不能包含空白字符，最多 32 个别名。' }}</small>
+            </label>
+          </fieldset>
+        </section>
+
+        <section class="editor-section">
+          <h3>作用范围</h3>
+          <p class="muted">仅列出当前服务器已关联的会话。每类不勾选表示不限，各类条件同时生效。</p>
+          <fieldset :disabled="!parsed" class="editor-fields">
+            <div v-if="groups.isPending.value" class="loading-line" role="status">读取已关联会话…</div>
+            <div v-else-if="groups.isError.value" class="inline-error" role="alert">
+              <span>{{ groups.error.value?.message }}</span>
+              <ActionButton size="sm" :busy="refresh.pending.value" @click="reloadDependencies">重试</ActionButton>
+            </div>
+            <p v-else-if="!linkedGroups.length" class="empty-state">尚未关联会话。请先在“会话关联”中添加，保存配置后仍需关联并启用会话才会生效。</p>
+            <div v-else class="scope-grid">
+              <fieldset>
+                <legend>适配器</legend>
+                <label v-for="id in adapterOptions" :key="id" class="check-line"><input v-model="adapterIds" type="checkbox" :value="id">{{ id }}</label>
+              </fieldset>
+              <fieldset>
+                <legend>会话类型</legend>
+                <label v-for="kind in typeOptions" :key="kind" class="check-line"><input v-model="peerTypes" type="checkbox" :value="kind">{{ typeLabels[kind] ?? kind }}</label>
+              </fieldset>
+              <fieldset>
+                <legend>会话</legend>
+                <label v-for="group in peerOptions" :key="group.peerId" class="check-line">
+                  <input v-model="peerIds" type="checkbox" :value="group.peerId">
+                  <span class="check-card-body">
+                    <span>{{ group.name || group.peerId }}</span>
+                    <small>{{ typeLabels[group.peerType] ?? group.peerType }} · {{ group.peerId }}</small>
+                  </span>
+                </label>
+              </fieldset>
+            </div>
+            <p v-if="!groups.isPending.value && !groups.isError.value" class="scope-summary">当前范围覆盖 {{ effectiveGroups.length }} 个已关联会话；其中 {{ effectiveGroups.filter(group => group.enabled && group.commandsEnabled).length }} 个已启用会话与命令开关，最终还受会话命令白名单限制。</p>
+            <div v-if="staleScope.length && !groups.isPending.value && !groups.isError.value" class="inline-error">
+              <span>原配置含已不在关联目录中的范围：{{ staleScope.join('、') }}。保存时会保留。</span>
+              <ActionButton size="sm" @click="clearStaleScope">清理这些范围限制</ActionButton>
+            </div>
+          </fieldset>
+        </section>
+
+        <section class="editor-section">
+          <h3>权限与身份</h3>
+          <fieldset :disabled="!parsed" class="editor-fields">
+            <div class="field-grid">
+              <label>允许执行的人
+                <select v-model="permission">
+                  <option value="all">所有人</option>
+                  <option value="admin">平台管理员或群主</option>
+                  <option value="owner">仅平台群主</option>
+                  <option value="custom">自定义命令身份</option>
+                </select>
+              </label>
+              <label v-if="permission === 'custom'">当前服务器命令身份
+                <select v-model="identityId" required>
+                  <option value="">请选择身份</option>
+                  <option v-if="identityMissing" :value="identityId">已失效身份 · {{ identityId }}</option>
+                  <option v-for="identity in identities.data.value" :key="identity.id" :value="identity.id">{{ identity.name }}{{ identity.enabled ? '' : '（已停用，执行将拒绝）' }}</option>
+                </select>
+                <small v-if="identities.isPending.value" class="field-hint">正在读取身份…</small>
+                <small v-else-if="!identities.data.value?.length" class="field-hint">请在下方“命令身份”中创建成员规则。</small>
+              </label>
+              <label :class="{ 'field-full': permission === 'custom' }">限定发送者 ID（每行一个，可选）
+                <textarea v-model="usersText" rows="2" placeholder="留空表示不限发送者 ID"></textarea>
+                <small class="field-hint">此限制会与上方权限同时检查。</small>
+              </label>
+            </div>
+            <div v-if="identities.isError.value" class="inline-error" role="alert">
+              <span>身份读取失败：{{ identities.error.value?.message }}</span>
+              <ActionButton size="sm" :busy="refresh.pending.value" @click="reloadDependencies">重试</ActionButton>
+            </div>
+          </fieldset>
+        </section>
+
+        <section class="editor-section">
+          <h3>参数与限流</h3>
+          <fieldset :disabled="!parsed" class="editor-fields">
+            <div class="field-grid limits-grid">
+              <label>最少参数<input v-model.number="minArgs" type="number" min="0" max="32" step="1" required></label>
+              <label>最多参数<input v-model.number="maxArgs" type="number" :min="Number(minArgs) || 0" max="32" step="1" required></label>
+              <label>用户冷却（秒）<input v-model.number="userCooldown" type="number" min="0" max="86400" step="1" required></label>
+              <label>会话冷却（秒）<input v-model.number="peerCooldown" type="number" min="0" max="86400" step="1" required></label>
+              <label>每分钟限额<input v-model.number="perMinute" type="number" min="1" max="600" step="1" required></label>
+            </div>
+            <p class="muted">冷却填 0 表示关闭；最多参数填 0 表示不接受参数。每分钟限额允许 1–600 次。</p>
+          </fieldset>
+        </section>
+
+        <section class="editor-section">
+          <h3>命令动作</h3>
+          <fieldset :disabled="!parsed" class="editor-fields">
+            <div>
+              <label class="check-line"><input v-model="requireBinding" type="checkbox">仅已绑定该服务器的玩家可用</label>
+              <small class="field-hint">开启后，未绑定的发送者不会执行，并记录为 binding_required。</small>
+            </div>
+            <label>动作类型
+              <select v-model="actionType">
+                <option value="text">文本回复</option>
+                <option value="image-template">渲染图片模板</option>
+              </select>
+            </label>
+            <template v-if="actionType === 'image-template'">
+              <div class="field-grid">
+                <label>图片模板
+                  <select :value="selectedTemplate" @change="patch('action',{...actionConfig,type:'image-template',templateId:($event.target as HTMLSelectElement).value,itemKey:''})">
+                    <option value="">请选择已导入的模板</option>
+                    <option v-for="item in templates.data.value" :key="item.id" :value="item.id">{{ item.name }} · {{ item.id }}</option>
+                  </select>
+                </label>
+                <label>子模板 key
+                  <input :value="selectedItem" required placeholder="例如 status" @input="selectedItem = ($event.target as HTMLInputElement).value">
+                </label>
+              </div>
+              <label class="check-line"><input v-model="fallbackEnabled" type="checkbox">图片渲染或投递失败时回退为文本</label>
+              <label v-if="fallbackEnabled">回退文本
+                <textarea v-model="fallbackText" rows="3" maxlength="4000" placeholder="模板不可用时发送此文本"></textarea>
+              </label>
+              <small v-if="templates.isError.value" class="inline-error">模板列表读取失败：{{ templates.error.value?.message }}</small>
+            </template>
+            <template v-else>
+              <label>回复模板
+                <textarea v-model="reply" required rows="5" placeholder="你好，{sender}"></textarea>
+                <small class="field-hint">{{ replyBytes }} / 4000 字节。支持 {sender}、{senderId}、{peerId}、{args} 和 {arg1}–{arg32}。</small>
+              </label>
+            </template>
+          </fieldset>
+        </section>
+
+        <details :open="advanced" class="editor-section advanced-json" @toggle="advanced = ($event.target as HTMLDetailsElement).open">
+          <summary>高级 JSON（可选）</summary>
+          <p class="muted">与上方字段同步。未展示的原有字段会保留；无效 JSON 需先修正才能使用结构化表单。</p>
+          <label>完整命令配置<textarea v-model="raw" rows="14" spellcheck="false" class="code-input" :aria-invalid="!parsed"></textarea></label>
+          <p v-if="!parsed" class="inline-error" role="alert">请输入有效的 JSON 对象，不能是数组或 null。</p>
+        </details>
+
         <p v-if="validationError || save.error.value" class="inline-error" role="alert">{{ validationError || save.error.value }}</p>
-        <footer class="editor-footer"><span class="muted" role="status">{{ dirty ? '有未保存修改，可在下方模拟当前草稿' : '配置仅应用于当前服务器' }}</span><div class="row-actions"><ActionButton :disabled="save.pending.value" @click="close">取消</ActionButton><ActionButton type="submit" variant="primary" :busy="save.pending.value" busy-label="保存中…">保存命令</ActionButton></div></footer>
+        <footer class="editor-footer">
+          <span class="muted" role="status">{{ dirty ? '有未保存修改，可在下方模拟当前草稿' : '配置仅应用于当前服务器' }}</span>
+          <div class="row-actions">
+            <ActionButton :disabled="save.pending.value" @click="close">取消</ActionButton>
+            <ActionButton type="submit" variant="primary" :busy="save.pending.value" busy-label="保存中…">保存命令</ActionButton>
+          </div>
+        </footer>
       </fieldset>
     </form>
   </section>
 </template>
-
-<style scoped>
-.editor-shell { margin-top: 20px; }
-.editor-fields, .editor-section, .field-grid, .scope-grid fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
-.editor-fields { display: grid; gap: 16px; }
-.editor-section { padding: 18px; background: var(--surface-inset); border: 1px solid var(--line-soft); border-radius: 6px; }
-.editor-section h3 { margin: 0 0 14px; font-size: 14px; }
-.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-.field-grid + .field-grid { margin-top: 14px; }
-.editor-section small { display: block; color: var(--text-subtle); font-size: var(--text-caption); line-height: 1.6; }
-.editor-section select { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--line-strong); border-radius: 5px; background: var(--surface-card); color: var(--text-primary); }
-.editor-section textarea, .editor-section input:not([type=checkbox]) { width: 100%; min-width: 0; }
-.editor-shell .check-line { display: flex; align-items: center; gap: 8px; }
-.editor-section input[type=checkbox] { flex: 0 0 auto; }
-.scope-grid { display: grid; grid-template-columns: 1fr .7fr 1.5fr; gap: 18px; }
-.scope-grid fieldset { max-height: 240px; overflow: auto; }
-.scope-grid legend { margin-bottom: 10px; color: var(--text-subtle); font-size: var(--text-caption); }
-.scope-grid label { margin-bottom: 10px; overflow-wrap: anywhere; }
-.scope-summary { margin: 14px 0 0; font-size: var(--text-caption); color: var(--text-secondary); }
-.limits-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.advanced-json summary { cursor: pointer; font-size: 13px; font-weight: 600; }
-.advanced-json textarea { font-family: var(--font-mono); }
-.editor-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-@media (max-width: 700px) { .field-grid, .limits-grid, .scope-grid { grid-template-columns: 1fr; } .editor-section { padding: 14px; } .editor-footer { align-items: stretch; flex-direction: column; } }
-</style>
 

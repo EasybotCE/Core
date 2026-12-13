@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { Plus } from '@lucide/vue'
+import { Plus, RefreshCw, SquareTerminal } from '@lucide/vue'
 import { api } from '../../../shared/api'
 import type { Entry } from '../../../models'
 import { confirmAction, useAction } from '../../../shared/ui/feedback'
 import { useUnsavedChanges } from '../../../shared/ui/useUnsavedChanges'
 import ActionButton from '../../../shared/ui/ActionButton.vue'
+import StateBlock from '../../../shared/ui/StateBlock.vue'
+import StatusPill from '../../../shared/ui/StatusPill.vue'
 import CommandEditor from './CommandEditor.vue'
 import CommandTools from './CommandTools.vue'
 const props = defineProps<{ serverId: string }>()
@@ -87,14 +89,55 @@ async function reload() { await refresh.run('刷新命令列表', () => Promise.
 
 <template>
   <div class="command-workspace">
-    <section class="work-card"><header class="card-heading"><div><h2>命令策略</h2><p>命令、权限和会话范围按当前服务器独立维护。</p></div><div class="row-actions"><ActionButton :busy="refresh.pending.value" @click="reload">刷新</ActionButton><ActionButton variant="primary" @click="openEditor(null)"><Plus :size="15" />新建命令</ActionButton></div></header>
-      <div v-if="commands.isPending.value" class="loading-card" role="status">读取命令配置…</div>
-      <div v-else-if="commands.isError.value" class="inline-error" role="alert">{{ commands.error.value?.message }}<ActionButton :busy="refresh.pending.value" @click="reload">重试</ActionButton></div>
-      <div v-else-if="!commands.data.value?.length" class="empty-state">尚无命令。点击“新建命令”，设置关键词、权限和回复内容。</div>
-      <div v-else class="command-list"><article v-for="card in commandCards" :key="card.item.id" class="command-card policy-card" :class="{ 'context-selected': selected?.id === card.item.id }">
-        <span class="command-glyph" aria-hidden="true">/</span><div class="command-info"><b>{{ card.item.name }}</b><small><code>{{ card.keyword }}</code></small><div class="policy-meta"><span>{{ card.permission }}</span><span :class="card.item.enabled ? 'text-success' : 'muted'">{{ card.item.enabled ? '已启用' : '已停用' }}</span><span v-if="card.preview" class="muted">旧版预览配置，需重新配置</span></div><p class="policy-scope" :title="card.scopeLabel">关联会话：{{ card.scopeLabel }}</p></div>
-        <div class="row-actions policy-actions"><ActionButton :aria-pressed="selected?.id === card.item.id" @click="selectContext(card.item)">{{ selected?.id === card.item.id ? '当前模拟上下文' : '设为模拟上下文' }}</ActionButton><ActionButton @click="openEditor(card.item)">编辑</ActionButton><ActionButton variant="danger" :busy="remove.pending.value" :disabled="editorOpen && editing?.id === card.item.id" @click="deleteCommand(card.item)">删除</ActionButton></div>
-      </article></div>
+    <section class="work-card">
+      <header class="card-heading">
+        <div>
+          <h2>命令策略</h2>
+          <p>命令、权限和会话范围按当前服务器独立维护。</p>
+        </div>
+        <div class="row-actions">
+          <ActionButton :busy="refresh.pending.value" busy-label="刷新中…" @click="reload"><RefreshCw :size="14" aria-hidden="true" />刷新</ActionButton>
+          <ActionButton variant="primary" @click="openEditor(null)"><Plus :size="15" aria-hidden="true" />新建命令</ActionButton>
+        </div>
+      </header>
+      <StateBlock
+        :loading="commands.isPending.value"
+        :skeleton="true"
+        :error="commands.isError.value ? (commands.error.value?.message || '读取命令配置失败') : ''"
+        :empty="!commands.data.value?.length"
+        loading-text="读取命令配置…"
+        empty-title="尚无命令"
+        empty-description="点击“新建命令”，设置关键词、权限和回复内容。"
+        :retrying="refresh.pending.value"
+        @retry="reload"
+      >
+        <template #empty-icon>
+          <SquareTerminal :size="24" aria-hidden="true" />
+        </template>
+        <template #empty-action>
+          <ActionButton variant="primary" @click="openEditor(null)"><Plus :size="15" aria-hidden="true" />新建命令</ActionButton>
+        </template>
+        <div class="command-list">
+          <article v-for="card in commandCards" :key="card.item.id" class="command-card policy-card" :class="{ 'context-selected': selected?.id === card.item.id }">
+            <span class="command-glyph" aria-hidden="true">/</span>
+            <div class="command-info">
+              <b>{{ card.item.name }}</b>
+              <small><code>{{ card.keyword }}</code></small>
+              <div class="policy-meta">
+                <span>{{ card.permission }}</span>
+                <StatusPill :label="card.item.enabled ? '已启用' : '已停用'" :tone="card.item.enabled ? 'online' : 'neutral'" />
+                <span v-if="card.preview" class="muted">旧版预览配置，需重新配置</span>
+              </div>
+              <p class="policy-scope" :title="card.scopeLabel">关联会话：{{ card.scopeLabel }}</p>
+            </div>
+            <div class="row-actions policy-actions">
+              <ActionButton :aria-pressed="selected?.id === card.item.id" @click="selectContext(card.item)">{{ selected?.id === card.item.id ? '当前模拟上下文' : '设为模拟上下文' }}</ActionButton>
+              <ActionButton @click="openEditor(card.item)">编辑</ActionButton>
+              <ActionButton variant="danger" :busy="remove.pending.value" busy-label="删除中…" :disabled="remove.pending.value || (editorOpen && editing?.id === card.item.id)" @click="deleteCommand(card.item)">删除</ActionButton>
+            </div>
+          </article>
+        </div>
+      </StateBlock>
       <p v-if="remove.error.value || refresh.error.value" class="inline-error" role="alert">{{ remove.error.value || refresh.error.value }}</p>
     </section>
     <CommandEditor :key="editorSession" :server-id="serverId" :entry="editing" :open="editorOpen" @close="closeEditor" @saved="saved" @dirty="commandDirty = $event" @draft="updateDraft" />
@@ -102,15 +145,3 @@ async function reload() { await refresh.run('刷新命令列表', () => Promise.
     <CommandTools ref="tools" :server-id="serverId" :command-detail="detail" :command-enabled="enabled" :command-name="contextName" @dirty="identityDirty = $event" />
   </div>
 </template>
-
-<style scoped>
-.policy-card { align-items: flex-start; }
-.policy-card.context-selected { background: var(--accent-soft); }
-.policy-meta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 9px; font-size: 12px; color: var(--text-secondary); }
-.policy-scope { margin: 8px 0 0; font-size: 12px; color: var(--text-subtle); overflow-wrap: anywhere; }
-.policy-actions { flex-wrap: wrap; justify-content: flex-end; }
-.command-info { min-width: 0; }
-.command-info code { overflow-wrap: anywhere; }
-.command-context { padding: 14px 18px; margin: 20px 0 0; background: var(--surface-inset); border-left: 2px solid var(--accent-live); color: var(--text-secondary); font-size: 12px; }
-@media (max-width: 800px) { .policy-card { flex-wrap: wrap; } .policy-actions { width: 100%; justify-content: flex-start; } .card-heading { align-items: flex-start; flex-wrap: wrap; gap: 12px; } }
-</style>

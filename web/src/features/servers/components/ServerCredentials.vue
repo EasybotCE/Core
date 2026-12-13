@@ -3,7 +3,10 @@ import { computed, onActivated, onDeactivated, onMounted, onScopeDispose, shallo
 import { useRouter } from 'vue-router'
 import { api, type BridgeSnapshot, type ServerView } from '../../../shared/api'
 import { confirmAction, useAction } from '../../../shared/ui/feedback'
+import { absoluteTime } from '../../../shared/ui/relativeTime'
+import type { StatusTone } from '../../../shared/ui/status'
 import ActionButton from '../../../shared/ui/ActionButton.vue'
+import StatusPill from '../../../shared/ui/StatusPill.vue'
 
 const props = defineProps<{ server: ServerView; snapshot?: BridgeSnapshot }>()
 const emit = defineEmits<{ refreshed: [snapshot: BridgeSnapshot] }>()
@@ -23,10 +26,23 @@ const snapshot = computed(() => {
 const listener = computed(() => snapshot.value?.listener)
 // 连接字段只取实际快照；没有快照时仍可展示服务器接口提供的基础连接状态。
 const connection = computed<BridgeSnapshot['connection']>(() => snapshot.value?.connection ?? props.server.bridge)
-const connectionLabels: Record<string, string> = {
-  online: '插件已接入', offline: '等待插件接入', unavailable: '连接状态不可用', error: '连接异常',
+const connectionStatuses: Record<string, { label: string; tone: StatusTone }> = {
+  online: { label: '插件已接入', tone: 'online' },
+  offline: { label: '等待插件接入', tone: 'offline' },
+  unavailable: { label: '连接状态不可用', tone: 'warning' },
+  error: { label: '连接异常', tone: 'danger' },
 }
-const listenerLabels: Record<string, string> = { ready: '正在监听', unavailable: '监听不可用', unknown: '监听状态未知' }
+const connectionStatus = computed(() =>
+  connectionStatuses[connection.value.state] ?? { label: '连接状态未知', tone: 'neutral' as StatusTone },
+)
+const listenerStatuses: Record<string, { label: string; tone: StatusTone }> = {
+  ready: { label: '正在监听', tone: 'online' },
+  unavailable: { label: '监听不可用', tone: 'warning' },
+  unknown: { label: '监听状态未知', tone: 'neutral' },
+}
+const listenerStatus = computed(() =>
+  listenerStatuses[listener.value?.state ?? 'unknown'] ?? { label: '监听状态未知', tone: 'neutral' as StatusTone },
+)
 const template = computed(() => listener.value?.publicTemplate ?? '')
 const configTemplate = computed(() => template.value
   ? `service:\n  url: ${JSON.stringify(template.value)}\n  token: "<在插件中填写服务器令牌>"`
@@ -107,9 +123,7 @@ async function refreshStatus() {
   }
 }
 function formatTime(value?: string | null) {
-  if (!value) return '暂无记录'
-  const time = new Date(value)
-  return Number.isNaN(time.getTime()) ? '时间不可用' : time.toLocaleString('zh-CN')
+  return absoluteTime(value, '暂无记录')
 }
 function clearOnHidden() {
   if (document.visibilityState === 'hidden') clearToken('页面已隐藏，临时令牌已清除。')
@@ -141,8 +155,11 @@ onScopeDispose(() => {
   <div class="credentials-workspace">
     <section class="work-card" aria-labelledby="bridge-listener-title">
       <header class="card-heading">
-        <div><h2 id="bridge-listener-title">Core 全局 Bridge 监听</h2><p>游戏服务器上的插件主动连接 EasybotCE，EasybotCE 作为服务端监听。</p></div>
-        <span class="status-pill">{{ listenerLabels[listener?.state ?? 'unknown'] ?? '监听状态未知' }}</span>
+        <div>
+          <h2 id="bridge-listener-title">Core 全局 Bridge 监听</h2>
+          <p>游戏服务器上的插件主动连接 EasybotCE，EasybotCE 作为服务端监听。</p>
+        </div>
+        <StatusPill :label="listenerStatus.label" :tone="listenerStatus.tone" />
       </header>
       <div class="card-body credentials-body">
         <dl class="connection-facts">
@@ -158,7 +175,12 @@ onScopeDispose(() => {
     </section>
 
     <section class="work-card" aria-labelledby="bridge-config-title">
-      <header class="card-heading"><div><h2 id="bridge-config-title">插件接入配置</h2><p>将以下配置写入当前游戏服务器上的 EasyBot 插件。</p></div></header>
+      <header class="card-heading">
+        <div>
+          <h2 id="bridge-config-title">插件接入配置</h2>
+          <p>将以下配置写入当前游戏服务器上的 EasyBot 插件。</p>
+        </div>
+      </header>
       <div class="card-body credentials-body">
         <template v-if="template">
           <label class="template-label">Core 提供的地址模板<code class="endpoint-template">{{ template }}</code></label>
@@ -168,11 +190,16 @@ onScopeDispose(() => {
         </template>
         <p v-else class="muted">Core 尚未提供可用的接入模板，取得实际监听信息后再配置插件。</p>
         <p class="muted">每台 Minecraft 服务器使用各自独立的令牌，只用于本服务器的插件认证；更换服务器时请使用该服务器自己的令牌。</p>
-        <div class="credential-actions"><ActionButton :busy="view.pending.value" busy-label="读取中…" @click="loadToken">查看当前令牌</ActionButton><ActionButton variant="danger" :busy="rotate.pending.value" busy-label="轮换中…" @click="rotateToken">生成 / 轮换令牌</ActionButton></div>
+        <div class="credential-actions">
+          <ActionButton :busy="view.pending.value" busy-label="读取中…" @click="loadToken">查看当前令牌</ActionButton>
+          <ActionButton variant="danger" :busy="rotate.pending.value" busy-label="轮换中…" @click="rotateToken">生成 / 轮换令牌</ActionButton>
+        </div>
         <p v-if="view.error.value" class="inline-error" role="alert">{{ view.error.value }}</p>
         <p v-if="rotate.error.value" class="inline-error" role="alert">{{ rotate.error.value }}</p>
         <div v-if="token" class="secret-result" aria-label="服务器令牌操作结果">
-          <label v-if="tokenVisible" class="secret-label">{{ tokenSource === 'view' ? '当前服务器令牌' : '新 Bridge 令牌' }}<input :value="token" readonly autocomplete="off" spellcheck="false" :aria-label="tokenSource === 'view' ? '当前服务器令牌' : '新 Bridge 令牌'"></label>
+          <label v-if="tokenVisible" class="secret-label">{{ tokenSource === 'view' ? '当前服务器令牌' : '新 Bridge 令牌' }}
+            <input :value="token" readonly autocomplete="off" spellcheck="false" :aria-label="tokenSource === 'view' ? '当前服务器令牌' : '新 Bridge 令牌'">
+          </label>
           <p v-else class="muted">{{ tokenSource === 'view' ? '当前令牌已隐藏' : '新令牌已隐藏' }}</p>
           <div class="credential-actions">
             <ActionButton v-if="!tokenVisible" @click="tokenVisible = true">显示令牌</ActionButton>
@@ -186,7 +213,13 @@ onScopeDispose(() => {
     </section>
 
     <section class="work-card" aria-labelledby="bridge-connection-title">
-      <header class="card-heading"><div><h2 id="bridge-connection-title">当前插件连接</h2><p>认证会话与最近心跳。</p></div><span class="status-pill" :class="`tone-${connection.state}`">{{ connectionLabels[connection.state] ?? '连接状态未知' }}</span></header>
+      <header class="card-heading">
+        <div>
+          <h2 id="bridge-connection-title">当前插件连接</h2>
+          <p>认证会话与最近心跳。</p>
+        </div>
+        <StatusPill :label="connectionStatus.label" :tone="connectionStatus.tone" />
+      </header>
       <div class="card-body credentials-body">
         <dl class="connection-facts">
           <div class="fact"><dt>最近心跳</dt><dd>{{ formatTime(connection.lastSeenAt) }}</dd></div>
@@ -196,27 +229,12 @@ onScopeDispose(() => {
           <div class="fact"><dt>协议版本</dt><dd>{{ connection.protocolVersion ?? '等待插件上报' }}</dd></div>
         </dl>
         <p v-if="refresh.error.value" class="inline-error" role="alert">{{ refresh.error.value }}</p>
-        <div class="refresh-footer"><small class="muted">快照时间：{{ formatTime(snapshot?.generatedAt) }}</small><ActionButton :busy="refresh.pending.value" busy-label="刷新中…" @click="refreshStatus">刷新状态</ActionButton></div>
+        <div class="refresh-footer">
+          <small class="muted">快照时间：{{ formatTime(snapshot?.generatedAt) }}</small>
+          <ActionButton :busy="refresh.pending.value" busy-label="刷新中…" @click="refreshStatus">刷新状态</ActionButton>
+        </div>
       </div>
     </section>
   </div>
 </template>
-
-<style scoped>
-.credentials-workspace { display: grid; gap: 18px; }
-.credentials-body { display: grid; gap: 16px; }
-.credentials-body p { margin: 0; line-height: 1.7; max-width: 76ch; }
-.connection-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 28px; margin: 0; }
-.fact { display: grid; gap: 6px; min-width: 0; }
-.fact dt, .template-label, .secret-label { color: var(--text-subtle); font-size: 12px; }
-.fact dd { margin: 0; overflow-wrap: anywhere; }
-.template-label, .secret-label { display: grid; gap: 9px; }
-.endpoint-template { color: inherit; overflow-wrap: anywhere; }
-.config-template { margin: 0; padding: 16px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--surface-inset); color: inherit; overflow-x: auto; line-height: 1.8; }
-.credential-actions, .refresh-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.refresh-footer { justify-content: space-between; }
-.credentials-body .secret-result { display: grid; gap: 14px; padding: 16px; border: 1px solid var(--accent-live); border-radius: 6px; background: var(--surface-inset); }
-.secret-label input { min-width: 0; width: 100%; font-family: monospace; }
-@media (max-width: 640px) { .connection-facts { grid-template-columns: minmax(0, 1fr); } .credential-actions > .button { flex: 1; } }
-</style>
 

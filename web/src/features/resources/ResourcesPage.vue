@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import PageHeader from '../../shared/ui/PageHeader.vue'
 import TemplateManager from './TemplateManager.vue'
 import PluginManager from './PluginManager.vue'
 
 const route = useRoute()
 const kind = computed(() => route.path.startsWith('/plugins') ? 'plugins' : 'templates')
+const eyebrow = computed(() => kind.value === 'plugins' ? 'Plugin manager' : 'Template manager')
 const title = computed(() => kind.value === 'plugins' ? '插件' : '图片模板')
 const description = computed(() => kind.value === 'plugins'
   ? '插件全局安装；运行、权限与配置按服务器单独授权。'
@@ -14,13 +16,7 @@ const description = computed(() => kind.value === 'plugins'
 
 <template>
   <section class="page">
-    <header class="page-heading">
-      <div>
-        <span class="eyebrow">{{ kind === 'plugins' ? 'Plugin manager' : 'Template manager' }}</span>
-        <h1>{{ title }}</h1>
-        <p>{{ description }}</p>
-      </div>
-    </header>
+    <PageHeader :eyebrow="eyebrow" :title="title" :description="description" />
     <PluginManager v-if="kind === 'plugins'" />
     <TemplateManager v-else />
   </section>

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { LayoutGrid } from '@lucide/vue'
 import { api } from '../../../shared/api'
 import { useAction } from '../../../shared/ui/feedback'
 import ActionButton from '../../../shared/ui/ActionButton.vue'
+import StateBlock from '../../../shared/ui/StateBlock.vue'
 
 const props = defineProps<{ serverId: string }>()
 const client = useQueryClient()
@@ -17,7 +19,7 @@ const selectedPluginId = computed(() => pages.data.value?.find(page => page.id =
 const pageData = useQuery({
   queryKey: computed(() => ['plugin-page-data', props.serverId, selectedPage.value]),
   queryFn: () => api.pluginPage(selectedPluginId.value, selectedPage.value, props.serverId),
-  enabled: computed(() => selectedPage.value !== ''),
+  enabled: computed(() => selectedPage.value !== '' && selectedPluginId.value !== ''),
 })
 const action = useAction()
 const actionName = shallowRef('')
@@ -54,6 +56,20 @@ function schemaFields(schema: unknown): { name: string; type: string; label: str
   }
   return []
 }
+
+watch(
+  () => pages.data.value,
+  rows => {
+    if (!rows?.length) {
+      selectedPage.value = ''
+      return
+    }
+    if (!selectedPage.value || !rows.some(page => page.id === selectedPage.value)) {
+      selectedPage.value = rows[0]!.id
+    }
+  },
+  { immediate: true },
+)
 
 watch(pageData, () => {
   const data = pageData.data.value?.data as Record<string, unknown> | null | undefined
@@ -113,56 +129,111 @@ onBeforeUnmount(() => window.removeEventListener('message', onFrameMessage))
 </script>
 
 <template>
-  <section v-if="pages.isFetching.value" class="loading-line">读取插件页面…</section>
-  <section v-else-if="!pages.data.value?.length" class="empty-state">当前服务器没有可用的插件页面。插件需先绑定授权并注册页面。</section>
-  <div v-else class="plugin-pages">
-    <div class="page-tabs">
-      <button v-for="page in pages.data.value" :key="page.pluginId + '/' + page.id" type="button" :aria-current="page.id === selectedPage ? 'true' : undefined" @click="selectedPage = page.id">{{ page.title || page.id }}</button>
+  <section class="work-card">
+    <header class="card-heading">
+      <div>
+        <h2>插件页面</h2>
+        <p>已启用且授予界面权限的服务器插件可在此注册页面与交互表单。</p>
+      </div>
+    </header>
+    <div class="card-body">
+      <StateBlock
+        :loading="pages.isPending.value"
+        :error="pages.isError.value ? (pages.error.value?.message || '读取插件页面失败') : ''"
+        :empty="!pages.data.value?.length"
+        loading-text="读取插件页面…"
+        empty-title="当前服务器没有可用的插件页面"
+        empty-description="插件需先绑定授权并注册页面。"
+        :retrying="pages.isFetching.value"
+        @retry="pages.refetch()"
+      >
+        <template #empty-icon>
+          <LayoutGrid :size="24" aria-hidden="true" />
+        </template>
+        <div class="plugin-pages">
+          <nav class="page-tabs" aria-label="插件页面列表">
+            <button
+              v-for="page in pages.data.value"
+              :key="page.pluginId + '/' + page.id"
+              type="button"
+              :aria-current="page.id === selectedPage ? 'true' : undefined"
+              @click="selectedPage = page.id"
+            >{{ page.title || page.id }}</button>
+          </nav>
+          <div v-if="pageData.isPending.value" class="loading-line" role="status">加载页面数据…</div>
+          <div v-else-if="pageData.isError.value" class="inline-error" role="alert">
+            <span>{{ pageData.error.value?.message }}</span>
+            <ActionButton size="sm" :busy="pageData.isFetching.value" @click="pageData.refetch()">重试</ActionButton>
+          </div>
+          <div v-else-if="pageData.data.value" class="plugin-page-view card-stack">
+            <header class="section-heading">
+              <div>
+                <h3>{{ pageData.data.value.page.title }}</h3>
+                <p>{{ pageData.data.value.page.pluginId }} · 页面 {{ pageData.data.value.page.id }}</p>
+              </div>
+            </header>
+            <iframe v-if="htmlContent" :srcdoc="htmlContent" sandbox="allow-scripts allow-forms" class="plugin-frame" title="插件 HTML 页面"></iframe>
+            <template v-else>
+              <pre v-if="pageData.data.value.data && typeof pageData.data.value.data !== 'object'" class="code-block">{{ pageData.data.value.data }}</pre>
+              <div v-else-if="pageData.data.value.data && Object.keys(pageData.data.value.data as object).length" class="kv-grid">
+                <div v-for="(value, key) in (pageData.data.value.data as Record<string, unknown>)" :key="key" class="kv-item">
+                  <b>{{ key }}</b>
+                  <span>{{ value === null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value) }}</span>
+                </div>
+              </div>
+              <p v-else class="muted">页面未返回数据。</p>
+            </template>
+
+            <form v-if="fields.length" class="card-form editor-section" @submit.prevent="invoke">
+              <h3>动态表单</h3>
+              <div class="form-grid">
+                <template v-for="field in fields" :key="field.name">
+                  <label v-if="field.type === 'boolean'" class="switch-field">
+                    <span>
+                      <b>{{ field.label }}</b>
+                      <small v-if="field.description">{{ field.description }}</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      :checked="Boolean(currentValue(field.name, field.type))"
+                      @change="setValue(field.name, ($event.target as HTMLInputElement).checked)"
+                    >
+                  </label>
+                  <label v-else>
+                    {{ field.label }}
+                    <select
+                      v-if="field.options?.length && (field.type === 'select' || field.type === 'string')"
+                      :value="String(currentValue(field.name, field.type) ?? '')"
+                      @change="setValue(field.name, ($event.target as HTMLSelectElement).value)"
+                    >
+                      <option v-for="option in field.options" :key="option" :value="option">{{ option }}</option>
+                    </select>
+                    <input
+                      v-else-if="field.type === 'number' || field.type === 'integer'"
+                      type="number"
+                      :value="currentValue(field.name, field.type) === null ? '' : String(currentValue(field.name, field.type) ?? '')"
+                      @input="setValue(field.name, ($event.target as HTMLInputElement).value)"
+                    >
+                    <input
+                      v-else
+                      :value="String(currentValue(field.name, field.type) ?? '')"
+                      @input="setValue(field.name, ($event.target as HTMLInputElement).value)"
+                    >
+                    <small v-if="field.description" class="field-hint">{{ field.description }}</small>
+                  </label>
+                </template>
+              </div>
+              <label>动作<input v-model="actionName" placeholder="例如 save"></label>
+              <div class="row-actions">
+                <ActionButton type="submit" variant="primary" :busy="action.pending.value" busy-label="执行中…" :disabled="action.pending.value || !actionName">执行动作</ActionButton>
+              </div>
+            </form>
+            <pre v-if="result" class="code-block">{{ result }}</pre>
+            <p v-if="action.error.value" class="inline-error" role="alert">{{ action.error.value }}</p>
+          </div>
+        </div>
+      </StateBlock>
     </div>
-    <section v-if="pageData.data.value" class="work-card plugin-page-view">
-      <header class="card-heading"><div><h2>{{ pageData.data.value.page.title }}</h2><p class="muted">{{ pageData.data.value.page.pluginId }} · 页面 {{ pageData.data.value.page.id }}</p></div></header>
-      <iframe v-if="htmlContent" :srcdoc="htmlContent" sandbox="allow-scripts allow-forms" class="plugin-frame" title="插件 HTML 页面"></iframe>
-      <template v-else>
-        <div v-if="pageData.isFetching.value" class="loading-line">加载页面数据…</div>
-        <p v-else-if="pageData.isError.value" class="inline-error">{{ pageData.error.value?.message }}</p>
-        <pre v-else-if="pageData.data.value.data && typeof pageData.data.value.data !== 'object'" class="code-block">{{ pageData.data.value.data }}</pre>
-        <div v-else-if="pageData.data.value.data && Object.keys(pageData.data.value.data as object).length" class="data-list">
-          <article v-for="(value, key) in (pageData.data.value.data as Record<string, unknown>)" :key="key" class="data-row"><div><b>{{ key }}</b><small>{{ typeof value === 'object' ? JSON.stringify(value) : String(value) }}</small></div></article>
-        </div>
-        <p v-else class="muted">页面未返回数据。</p>
-      </template>
-
-      <fieldset v-if="fields.length" class="editor-section">
-        <legend>动态表单</legend>
-        <div class="form-grid">
-          <label v-for="field in fields" :key="field.name">
-            {{ field.label }}
-            <input v-if="field.type === 'string'" :value="String(currentValue(field.name, field.type) ?? '')" @input="setValue(field.name, ($event.target as HTMLInputElement).value)">
-            <select v-else-if="field.type === 'select' && field.options" :value="String(currentValue(field.name, field.type) ?? '')" @change="setValue(field.name, ($event.target as HTMLSelectElement).value)">
-              <option v-for="option in field.options" :key="option" :value="option">{{ option }}</option>
-            </select>
-            <input v-else-if="field.type === 'boolean'" type="checkbox" :checked="Boolean(currentValue(field.name, field.type))" @change="setValue(field.name, ($event.target as HTMLInputElement).checked)">
-            <input v-else-if="field.type === 'number' || field.type === 'integer'" type="number" :value="String(currentValue(field.name, field.type) ?? '')" @input="setValue(field.name, ($event.target as HTMLInputElement).value)">
-            <input v-else :value="String(currentValue(field.name, field.type) ?? '')" @input="setValue(field.name, ($event.target as HTMLInputElement).value)">
-            <small v-if="field.description">{{ field.description }}</small>
-          </label>
-        </div>
-        <label>动作<input v-model="actionName" placeholder="例如 save"></label>
-        <div class="row-actions">
-          <ActionButton variant="primary" :busy="action.pending.value" :disabled="!actionName" @click="invoke">执行动作</ActionButton>
-        </div>
-        <pre v-if="result" class="code-block">{{ result }}</pre>
-      </fieldset>
-      <p v-if="action.error.value" class="inline-error">{{ action.error.value }}</p>
-    </section>
-  </div>
+  </section>
 </template>
-
-<style scoped>
-.plugin-pages { margin-top: 18px; }
-.page-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.page-tabs button { padding: 6px 12px; border: 1px solid var(--line-strong, #ccc); border-radius: 5px; background: var(--surface-card, #fff); color: inherit; cursor: pointer; }
-.page-tabs button[aria-current="true"] { background: var(--accent, #2458a6); color: #fff; border-color: var(--accent, #2458a6); }
-.plugin-frame { width: 100%; height: 320px; border: 1px solid var(--line-soft, #ddd); border-radius: 6px; background: #fff; }
-.plugin-page-view { margin-top: 14px; }
-</style>

@@ -5,6 +5,7 @@ import { api, type BridgeSnapshot, type ServerView } from '../../../shared/api'
 import { confirmAction, useAction } from '../../../shared/ui/feedback'
 import { useUnsavedChanges } from '../../../shared/ui/useUnsavedChanges'
 import ActionButton from '../../../shared/ui/ActionButton.vue'
+import StatusPill from '../../../shared/ui/StatusPill.vue'
 
 const props = defineProps<{ server: ServerView; snapshot?: BridgeSnapshot }>()
 const client = useQueryClient()
@@ -77,18 +78,39 @@ async function saveSettings() {
 <template>
   <section class="work-card settings-card" aria-labelledby="server-settings-title">
     <header class="card-heading">
-      <div><h2 id="server-settings-title">服务器设置</h2><p>维护服务器信息与玩家绑定验证规则。</p></div>
-      <span class="draft-status" role="status">{{ dirty ? '有未保存修改' : '已与服务器设置同步' }}</span>
+      <div>
+        <h2 id="server-settings-title">服务器设置</h2>
+        <p>维护服务器信息与玩家绑定验证规则。</p>
+      </div>
+      <StatusPill
+        :label="dirty ? '有未保存修改' : '已与服务器设置同步'"
+        :tone="dirty ? 'warning' : 'online'"
+        role="status"
+      />
     </header>
     <form class="card-form settings-form" @submit.prevent="saveSettings">
-      <p v-if="invalidDetail" class="inline-error" role="alert">服务器设置格式无效，暂时无法保存。请先修复服务器记录后重试，以免丢失现有属性。</p>
+      <p v-if="invalidDetail" class="inline-error" role="alert">
+        服务器设置格式无效，暂时无法保存。请先修复服务器记录后重试，以免丢失现有属性。
+      </p>
       <fieldset :disabled="save.pending.value || invalidDetail">
-        <label>服务器名称<input v-model="form.name" required maxlength="100" autocomplete="off" :aria-invalid="invalidName" aria-describedby="server-name-hint"></label>
+        <label>服务器名称
+          <input v-model="form.name" required maxlength="100" autocomplete="off" :aria-invalid="invalidName" aria-describedby="server-name-hint">
+        </label>
         <small v-if="invalidName" id="server-name-hint" class="field-hint">请输入服务器名称，不能只包含空格。</small>
-        <label>服务器地址<input v-model="form.address" placeholder="例如 play.example.com:25565" autocomplete="off" spellcheck="false"></label>
-        <label class="switch-field"><span><b>启用服务器</b><small>控制该服务器记录的启用状态。</small></span><input v-model="form.enabled" type="checkbox" role="switch"></label>
-        <label class="switch-field"><span><b>要求玩家绑定</b><small>验证加入服务器的玩家是否已绑定账号。</small></span><input v-model="form.requireBinding" type="checkbox" role="switch"></label>
-        <label>未绑定玩家的拒绝提示<textarea v-model="form.kickMessage" rows="3" placeholder="请输入需要玩家先完成绑定的提示" aria-describedby="kick-message-hint" /></label>
+        <label>服务器地址
+          <input v-model="form.address" placeholder="例如 play.example.com:25565" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="switch-field">
+          <span><b>启用服务器</b><small>控制该服务器记录的启用状态。</small></span>
+          <input v-model="form.enabled" type="checkbox" role="switch">
+        </label>
+        <label class="switch-field">
+          <span><b>要求玩家绑定</b><small>验证加入服务器的玩家是否已绑定账号。</small></span>
+          <input v-model="form.requireBinding" type="checkbox" role="switch">
+        </label>
+        <label>未绑定玩家的拒绝提示
+          <textarea v-model="form.kickMessage" rows="3" placeholder="请输入需要玩家先完成绑定的提示" aria-describedby="kick-message-hint" />
+        </label>
         <small id="kick-message-hint" class="field-hint">启用绑定验证时使用；关闭验证后仍保留此提示。</small>
       </fieldset>
       <p v-if="save.error.value" class="inline-error" role="alert">{{ save.error.value }}</p>
@@ -99,14 +121,3 @@ async function saveSettings() {
     </form>
   </section>
 </template>
-
-<style scoped>
-.settings-card { max-width: 860px; }
-.settings-form { display: grid; gap: 16px; }
-.settings-form label { color: inherit; }
-.draft-status, .field-hint { color: var(--text-subtle); font-size: 12px; line-height: 1.6; }
-.settings-form .switch-field { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding-block: 10px; border-bottom: 1px solid var(--line-soft); }
-.switch-field span { display: grid; gap: 5px; }
-.switch-field small { color: var(--text-subtle); font-weight: normal; }
-.settings-form .form-footer { margin-top: 0; }
-</style>

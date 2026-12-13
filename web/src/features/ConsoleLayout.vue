@@ -2,7 +2,7 @@
 import { useQuery } from '@tanstack/vue-query'
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { useRoute, useRouter, RouterLink, RouterView } from 'vue-router'
-import { Activity, Blocks, ChevronRight, CircleDot, ExternalLink, GitBranch, LayoutDashboard, LogOut, Monitor, Moon, RadioTower, Sun } from '@lucide/vue'
+import { ChevronRight, CircleDot, ExternalLink, GitBranch, Image, LayoutDashboard, LogOut, Monitor, Moon, Puzzle, RadioTower, ScrollText, Server, Sun } from '@lucide/vue'
 import { useAuthStore } from '../app/auth'
 import { useAction } from '../shared/ui/feedback'
 import { useColorMode } from '../shared/ui/colorMode'
@@ -63,15 +63,15 @@ async function logout() {
   <a class="skip-link" href="#main-content">跳到主要内容</a>
   <div class="console-frame" @keydown.esc="drawer = false">
     <aside id="main-rail" class="rail" :class="{ 'rail-open': drawer }">
-      <RouterLink to="/overview" class="brand"><span class="brand-mark"><Blocks :size="19" /></span><span><b>EasybotCE</b><small>运营控制台</small></span></RouterLink>
+      <RouterLink to="/overview" class="brand"><span class="brand-mark"><img src="/brand.svg" alt="" class="brand-logo" /></span><span><b>EasybotCE</b><small>运营控制台</small></span></RouterLink>
       <nav aria-label="主导航">
         <span class="nav-caption">工作区</span>
-        <RouterLink to="/overview" class="nav-link"><LayoutDashboard :size="17" />概览</RouterLink>
-        <RouterLink to="/adapters" class="nav-link"><RadioTower :size="17" />适配器 / 群组</RouterLink>
-        <RouterLink to="/templates" class="nav-link"><Blocks :size="17" />图片模板</RouterLink>
-        <RouterLink to="/plugins" class="nav-link"><Blocks :size="17" />插件</RouterLink>
+        <RouterLink to="/overview" class="nav-link"><LayoutDashboard :size="17" aria-hidden="true" />概览</RouterLink>
+        <RouterLink to="/adapters" class="nav-link"><RadioTower :size="17" aria-hidden="true" />适配器 / 群组</RouterLink>
+        <RouterLink to="/templates" class="nav-link"><Image :size="17" aria-hidden="true" />图片模板</RouterLink>
+        <RouterLink to="/plugins" class="nav-link"><Puzzle :size="17" aria-hidden="true" />插件</RouterLink>
         <div class="nav-caption nav-caption-row">
-          <button type="button" class="nav-disclosure" :aria-expanded="serversExpanded" aria-controls="rail-servers" @click="serversExpanded = !serversExpanded"><ChevronRight :size="14" :class="{ expanded: serversExpanded }" /><span>服务器</span><span v-if="servers.data.value" class="nav-count">{{ serverList.length }}</span></button>
+          <button type="button" class="nav-disclosure" :aria-expanded="serversExpanded" aria-controls="rail-servers" @click="serversExpanded = !serversExpanded"><ChevronRight :size="14" :class="{ expanded: serversExpanded }" aria-hidden="true" /><Server :size="13" aria-hidden="true" /><span>服务器</span><span v-if="servers.data.value" class="nav-count">{{ serverList.length }}</span></button>
           <RouterLink to="/servers" aria-label="管理服务器与添加服务器" title="管理 / 添加服务器" class="plus-link">＋</RouterLink>
         </div>
         <div id="rail-servers" class="nav-server-collapse" :class="{ expanded: serversExpanded }" :inert="!serversExpanded">
@@ -79,11 +79,11 @@ async function logout() {
             <p v-if="servers.isPending.value" class="nav-empty" role="status">正在读取服务器…</p>
             <div v-else-if="servers.isError.value" class="nav-empty" role="alert"><p>服务器列表读取失败</p><button type="button" class="text-link" :disabled="servers.isFetching.value" :aria-busy="servers.isFetching.value" @click="servers.refetch()">{{ servers.isFetching.value ? '正在重试…' : '重试' }}</button><RouterLink to="/servers" class="text-link">进入服务器管理 →</RouterLink></div>
             <div v-else-if="serverList.length === 0" class="nav-empty"><p>还没有服务器</p><RouterLink to="/servers" class="text-link">添加第一台服务器 →</RouterLink></div>
-            <RouterLink v-for="server in serverList" :key="server.id" :to="`/servers/${server.id}/overview`" class="server-nav" :class="{ current: selectedServer === server.id }" :aria-current="selectedServer === server.id ? 'page' : undefined"><CircleDot :size="13" /><span>{{ server.name }}</span><i :class="`state-${server.bridge.state}`" :title="server.bridge.state === 'online' ? 'Bridge 已连接' : 'Bridge 未连接'"></i></RouterLink>
+            <RouterLink v-for="server in serverList" :key="server.id" :to="`/servers/${server.id}/overview`" class="server-nav" :class="{ current: selectedServer === server.id }" :aria-current="selectedServer === server.id ? 'page' : undefined"><CircleDot :size="13" aria-hidden="true" /><span>{{ server.name }}</span><i :class="`state-${server.bridge.state}`" :title="server.bridge.state === 'online' ? 'Bridge 已连接' : 'Bridge 未连接'"></i></RouterLink>
             <RouterLink v-if="serverList.length" to="/servers" class="server-nav server-manage">管理全部服务器 →</RouterLink>
           </div>
         </div>
-        <RouterLink to="/logs" class="nav-link nav-bottom"><Activity :size="17" />运行日志</RouterLink>
+        <RouterLink to="/logs" class="nav-link nav-bottom"><ScrollText :size="17" aria-hidden="true" />运行日志</RouterLink>
       </nav>
       <a class="rail-repo" href="https://github.com/EasybotCE/Core" target="_blank" rel="noopener noreferrer" title="https://github.com/EasybotCE/Core" aria-label="在 GitHub 打开 EasybotCE/Core 仓库"><GitBranch :size="16" aria-hidden="true" /><span>github.com/EasybotCE/Core</span><ExternalLink :size="13" aria-hidden="true" /></a>
       <div class="rail-foot"><span>管理控制台</span><button type="button" :title="logoutAction.pending.value ? '正在退出…' : '退出登录'" aria-label="退出登录" :disabled="logoutAction.pending.value" :aria-busy="logoutAction.pending.value" @click="logout"><LogOut :size="16" /></button></div>
