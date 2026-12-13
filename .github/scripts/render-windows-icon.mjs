@@ -1,17 +1,19 @@
-// 从 icon.svg 重新生成 Windows 图标资源。
+// 从 assets/icon.svg 重新生成 Windows 图标资源。
 //
 // 1) 用无头 Edge 按各尺寸渲染透明 PNG；
 // 2) 打包为 assets/easybotce.ico（多尺寸、PNG 压缩条目）；
 // 3) 用 rsrc 生成被 Go 链接器自动嵌入的资源对象（命令见文件末尾注释）。
 //
-// 用法：node scripts/render-windows-icon.mjs
+// 用法：node .github/scripts/render-windows-icon.mjs
 // 依赖：本机 Edge（C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe）、Node.js。
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'), '..')
-const SVG = path.join(ROOT, 'icon.svg')
+// 本文件位于 .github/scripts/，仓库根目录在其上两级。
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+const SVG = path.join(ROOT, 'assets', 'icon.svg')
 const OUT_DIR = path.join(ROOT, 'build', 'icon-png')
 const ICO = path.join(ROOT, 'assets', 'easybotce.ico')
 const SIZES = [16, 24, 32, 48, 64, 128, 256]
