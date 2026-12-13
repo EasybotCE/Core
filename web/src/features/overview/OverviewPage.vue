@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import { RouterLink } from 'vue-router'
 import { Activity, ArrowUpRight, Image, Plus, Puzzle, RadioTower, RefreshCw, Server } from '@lucide/vue'
@@ -11,13 +11,53 @@ import StatusPill from '../../shared/ui/StatusPill.vue'
 import { useAction } from '../../shared/ui/feedback'
 import { absoluteTime, relativeTime } from '../../shared/ui/relativeTime'
 import { resolveStatus } from '../../shared/ui/status'
+import { formatUptime, parseUptimeSeconds } from '../../shared/ui/uptime'
 import { api } from '../../shared/api'
 
 const refresh = useAction()
-const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: api.dashboard })
+const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: api.dashboard, refetchInterval: 30_000 })
 const servers = useQuery({ queryKey: ['servers'], queryFn: api.servers })
 const adapters = useQuery({ queryKey: ['adapters'], queryFn: api.adapters })
 const onlineServers = computed(() => (servers.data.value ?? []).filter(server => server.bridge.state === 'online').length)
+
+const nowMs = ref(Date.now())
+const syncedAtMs = ref(Date.now())
+const baseUptimeSeconds = ref<number | null>(null)
+let uptimeTimer: ReturnType<typeof setInterval> | undefined
+
+watch(
+  () => [dashboard.data.value?.uptimeSeconds, dashboard.data.value?.uptime, dashboard.dataUpdatedAt.value] as const,
+  ([seconds, raw]) => {
+    const parsed = typeof seconds === 'number' && Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : parseUptimeSeconds(raw)
+    if (parsed !== null) {
+      baseUptimeSeconds.value = parsed
+      syncedAtMs.value = Date.now()
+      nowMs.value = syncedAtMs.value
+    }
+  },
+  { immediate: true },
+)
+
+onMounted(() => {
+  uptimeTimer = setInterval(() => {
+    nowMs.value = Date.now()
+  }, 1000)
+})
+
+onBeforeUnmount(() => {
+  clearInterval(uptimeTimer)
+})
+
+const liveUptime = computed(() => {
+  if (baseUptimeSeconds.value === null) return dashboard.data.value?.uptime ?? '—'
+  const delta = Math.max(0, Math.floor((nowMs.value - syncedAtMs.value) / 1000))
+  return formatUptime(baseUptimeSeconds.value + delta)
+})
+
+const startedAtText = computed(() => {
+  const raw = dashboard.data.value?.startedAt
+  return raw ? `启动于 ${absoluteTime(raw)}` : '当前进程运行时间'
+})
 
 function reload() {
   return refresh.run('刷新概览', () =>
@@ -48,7 +88,7 @@ function reload() {
     <div class="summary-strip">
       <div><span>服务器</span><strong>{{ servers.data.value?.length ?? '—' }}</strong><small>{{ onlineServers }} 台已接入</small></div>
       <div><span>适配器</span><strong>{{ adapters.data.value?.length ?? '—' }}</strong><small>平台连接配置</small></div>
-      <div><span>服务运行</span><strong class="uptime">{{ dashboard.data.value?.uptime ?? '—' }}</strong><small>当前进程运行时间</small></div>
+      <div><span>服务运行</span><strong class="uptime" :title="startedAtText">{{ liveUptime }}</strong><small>{{ startedAtText }}</small></div>
       <div><span>近期事件</span><strong>{{ dashboard.data.value?.recent?.length ?? '—' }}</strong><small>最新运行记录</small></div>
     </div>
 

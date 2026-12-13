@@ -220,5 +220,15 @@ func (s *server) dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		counts[kind] = count
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"counts": counts, "recent": s.logs.Recent(8), "uptime": time.Since(startedAt).Round(time.Second).String()})
+	elapsed := time.Since(startedAt)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"counts":        counts,
+		"recent":        s.logs.Recent(8),
+		"uptime":        elapsed.Round(time.Second).String(),
+		"uptimeSeconds": int64(elapsed / time.Second),
+		"startedAt":     startedAt.UTC().Format(time.RFC3339),
+	})
 }

@@ -217,10 +217,16 @@ async function preview() {
 
 <template>
   <div class="template-manager">
-    <p v-if="runtime.data.value && !runtime.data.value.available" class="notice-warning" role="status">
-      <strong>Chromium 当前不可用：</strong>
-      {{ runtime.data.value.error || '请配置 EASYBOT_CHROMIUM 或安装系统浏览器。' }}。程序仍可启动，但不能伪成功生成图片；模板导入、编辑与版本管理仍可正常操作。
-    </p>
+    <div v-if="runtime.data.value && !runtime.data.value.available" class="notice-warning inline-error" role="status">
+      <span>
+        <strong>Chromium 当前不可用：</strong>
+        {{ runtime.data.value.error || '请配置 EASYBOT_CHROMIUM 或安装系统浏览器。' }}。程序仍可启动，但不能伪成功生成图片；模板导入、编辑与版本管理仍可正常操作。
+      </span>
+      <ActionButton size="sm" :busy="runtime.isFetching.value" busy-label="检测中…" @click="runtime.refetch()">
+        <RefreshCw :size="13" aria-hidden="true" />
+        重新检测
+      </ActionButton>
+    </div>
 
     <TemplateEditor v-if="editing" @saved="onEditorSaved" @cancel="editing = false" />
 

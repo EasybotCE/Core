@@ -136,7 +136,12 @@ func Run() (code int) {
 		return 1
 	}
 	templateService := template.NewService(filepath.Join(assetDir, "templates"), templateRepo)
-	renderer := rendering.NewChromiumRenderer(rendering.ChromiumConfig{})
+	renderer := rendering.NewChromiumRenderer(rendering.ChromiumConfig{
+		Executable:  os.Getenv("EASYBOT_CHROMIUM"),
+		UserDataDir: os.Getenv("EASYBOT_CHROMIUM_PROFILE"),
+		ArtifactDir: filepath.Join(assetDir, "render-jobs"),
+		NoSandbox:   os.Getenv("EASYBOT_CHROMIUM_NO_SANDBOX") == "1",
+	})
 	defer renderer.Close()
 	pluginRepo := &plugin.FileRepository{Path: filepath.Join(assetDir, "plugins.json")}
 	pluginDataRoot := filepath.Join(assetDir, "plugin-data")

@@ -459,19 +459,73 @@ func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 func (r *ChromiumRenderer) setStatus(st RuntimeStatus) { r.mu.Lock(); r.status = st; r.mu.Unlock() }
 func (r *ChromiumRenderer) Status() RuntimeStatus      { r.mu.Lock(); defer r.mu.Unlock(); return r.status }
 func detectChromium() string {
-	if p := os.Getenv("EASYBOT_CHROMIUM"); p != "" {
-		if st, e := os.Stat(p); e == nil && !st.IsDir() {
-			return p
+	return detectChromiumWith(runtime.GOOS, os.Getenv, exec.LookPath, os.Stat)
+}
+
+func detectChromiumWith(
+	goos string,
+	getenv func(string) string,
+	lookPath func(string) (string, error),
+	stat func(string) (os.FileInfo, error),
+) string {
+	isFile := func(path string) bool {
+		if path == "" {
+			return false
 		}
+		st, err := stat(path)
+		return err == nil && !st.IsDir()
 	}
-	names := []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable"}
-	if runtime.GOOS == "windows" {
+	if p := strings.TrimSpace(getenv("EASYBOT_CHROMIUM")); isFile(p) {
+		return p
+	}
+	names := []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge"}
+	if goos == "windows" {
 		names = []string{"chrome.exe", "msedge.exe", "chromium.exe"}
 	}
 	for _, name := range names {
-		if p, e := exec.LookPath(name); e == nil {
+		if p, err := lookPath(name); err == nil && isFile(p) {
 			return p
 		}
 	}
+	if goos == "windows" {
+		for _, candidate := range windowsBrowserCandidates(getenv) {
+			if isFile(candidate) {
+				return candidate
+			}
+		}
+	}
+	if goos == "darwin" {
+		for _, candidate := range []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		} {
+			if isFile(candidate) {
+				return candidate
+			}
+		}
+	}
 	return ""
+}
+
+func windowsBrowserCandidates(getenv func(string) string) []string {
+	var out []string
+	appendRoot := func(envKey string, relPaths ...string) {
+		base := strings.TrimSpace(getenv(envKey))
+		if base == "" {
+			return
+		}
+		for _, rel := range relPaths {
+			out = append(out, filepath.Join(base, rel))
+		}
+	}
+	appendRoot("ProgramFiles", `Google\Chrome\Application\chrome.exe`)
+	appendRoot("ProgramFiles(x86)", `Google\Chrome\Application\chrome.exe`)
+	appendRoot("LocalAppData", `Google\Chrome\Application\chrome.exe`)
+	appendRoot("ProgramFiles(x86)", `Microsoft\Edge\Application\msedge.exe`)
+	appendRoot("ProgramFiles", `Microsoft\Edge\Application\msedge.exe`)
+	appendRoot("LocalAppData", `Microsoft\Edge\Application\msedge.exe`)
+	appendRoot("LocalAppData", `Chromium\Application\chrome.exe`)
+	appendRoot("ProgramFiles", `Chromium\Application\chrome.exe`)
+	return out
 }

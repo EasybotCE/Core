@@ -33,7 +33,6 @@ const schemas: Record<string, FieldDef[]> = {
     { key: 'UseHeartBeat', label: '启用心跳', kind: 'switch', hint: '关闭后断线检测需要平台自身提供。' },
   ],
   QQBot: [
-    { key: 'Mode', label: '接入模式', kind: 'select', options: [{ value: 'gateway', label: 'Gateway（WebSocket 长连接）' }, { value: 'webhook', label: 'Webhook（平台回调）' }], hint: '默认 Gateway；Webhook 需要平台能回调到本机管理端口。' },
     { key: 'AppID', label: 'AppID', kind: 'text', placeholder: 'QQ 开放平台应用的 AppID', hint: '在 QQ 开放平台创建机器人后获得。' },
     { key: 'AppSecret', label: 'AppSecret', kind: 'password', configuredKey: 'appSecretConfigured', placeholder: 'QQ 开放平台应用的 AppSecret', hint: '平台应用的密钥；已保存的密钥不会回显。' },
     { key: 'BotOpenID', label: 'Bot OpenID（可选）', kind: 'text', placeholder: '1–128 位字母或数字', hint: '机器人在平台的 OpenID，用于识别 @ 提及。' },
@@ -42,7 +41,7 @@ const schemas: Record<string, FieldDef[]> = {
 }
 
 function defaultsFor(type: string): Record<string, string | number | boolean> {
-  if (type === 'QQBot') return { Mode: 'gateway', AppID: '', AppSecret: '', BotOpenID: '', HeartbeatInterval: 30000 }
+  if (type === 'QQBot') return { AppID: '', AppSecret: '', BotOpenID: '', HeartbeatInterval: 30000 }
   return { WsUrl: 'ws://localhost:3001/', AccessToken: '', HeartBeatInterval: 15000, UseHeartBeat: true }
 }
 
@@ -151,7 +150,9 @@ function applyConfig(type: string, config: Record<string, unknown>) {
           : String(value ?? '')
   }
   fields.value = next
-  extra.value = Object.fromEntries(Object.entries(config).filter(([key]) => !known.has(key) && !key.endsWith('Configured')))
+  extra.value = Object.fromEntries(
+    Object.entries(config).filter(([key]) => !known.has(key) && !key.endsWith('Configured') && !(type === 'QQBot' && key === 'Mode')),
+  )
   configured.value = {
     accessTokenConfigured: config.accessTokenConfigured === true,
     appSecretConfigured: config.appSecretConfigured === true,
@@ -170,6 +171,9 @@ function resetForm(type: string) {
 
 function buildConfig() {
   const config: Record<string, unknown> = { ...extra.value }
+  if (adapterType.value === 'QQBot') {
+    config.Mode = 'gateway'
+  }
   const fallback = defaultsFor(adapterType.value)
   for (const field of fieldsForType.value) {
     const value = fields.value[field.key]
@@ -281,6 +285,9 @@ function refreshAdapters() {
           <label>名称
             <input v-model="adapterName" required maxlength="100" placeholder="例如：主群机器人" />
           </label>
+          <p v-if="adapterType === 'QQBot'" class="notice">
+            接入模式：Gateway（WebSocket 长连接）
+          </p>
 
           <template v-for="field in fieldsForType" :key="field.key">
             <label v-if="field.kind === 'text' || field.kind === 'number'">{{ field.label }}

@@ -520,3 +520,34 @@ func TestWriteAdapterPermissionErrorUsesForbidden(t *testing.T) {
 		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusForbidden, response.Body.String())
 	}
 }
+
+func TestDashboardReturnsLiveUptimeMetadata(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "dashboard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	createTestSession(t, db)
+	handler := New(db, slog.New(slog.NewTextHandler(io.Discard, nil)), runtime.NewLogs(10, nil))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/data", nil)
+	request.AddCookie(&http.Cookie{Name: sessionCookie, Value: "test-session"})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("dashboard status = %d: %s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Uptime        string `json:"uptime"`
+		UptimeSeconds *int64 `json:"uptimeSeconds"`
+		StartedAt     string `json:"startedAt"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Uptime == "" || payload.UptimeSeconds == nil || *payload.UptimeSeconds < 0 {
+		t.Fatalf("missing uptime metadata: %#v", payload)
+	}
+	if _, err := time.Parse(time.RFC3339, payload.StartedAt); err != nil {
+		t.Fatalf("invalid startedAt %q: %v", payload.StartedAt, err)
+	}
+}
