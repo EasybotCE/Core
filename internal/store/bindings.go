@@ -312,6 +312,18 @@ func (s *Store) IsPlayerBoundForServer(ctx context.Context, serverID, playerUUID
 	return count > 0, err
 }
 
+// IsAccountBoundForServer reports whether a social account owns at least one
+// player binding on the given server. It is the read-only check used by commands
+// that require a bound player identity.
+func (s *Store) IsAccountBoundForServer(ctx context.Context, serverID, platformType, accountID string) (bool, error) {
+	if serverID == "" || accountID == "" {
+		return false, nil
+	}
+	var count int
+	err := s.db.QueryRowContext(ctx, s.query(`SELECT COUNT(*) FROM player_bindings WHERE server_id=? AND platform_type=? AND account_id=?`), serverID, platformType, accountID).Scan(&count)
+	return count > 0, err
+}
+
 func (s *Store) SocialAccountForPlayer(ctx context.Context, serverID, playerUUID string) (Binding, error) {
 	var b Binding
 	err := s.db.QueryRowContext(ctx, s.query(`SELECT id,player_uuid,server_id,platform_type,account_id,display_name,bound_at FROM player_bindings WHERE server_id=? AND player_uuid=? ORDER BY bound_at,id LIMIT 1`), serverID, playerUUID).Scan(&b.ID, &b.PlayerUUID, &b.ServerID, &b.PlatformType, &b.AccountID, &b.DisplayName, &b.BoundAt)
@@ -319,6 +331,23 @@ func (s *Store) SocialAccountForPlayer(ctx context.Context, serverID, playerUUID
 		return Binding{}, ErrBindingNotFound
 	}
 	return b, err
+}
+
+// ServerPlayerBindingForAccount resolves the Minecraft player bound to one
+// social account on one server. It returns bound=false when the account has no
+// binding there, so template context can distinguish "not bound" from "bound".
+func (s *Store) ServerPlayerBindingForAccount(ctx context.Context, serverID, platformType, accountID string) (playerUUID, playerName string, bound bool, err error) {
+	if serverID == "" || accountID == "" {
+		return "", "", false, nil
+	}
+	err = s.db.QueryRowContext(ctx, s.query(`SELECT player_uuid, display_name FROM player_bindings WHERE server_id=? AND platform_type=? AND account_id=? ORDER BY bound_at,id LIMIT 1`), serverID, platformType, accountID).Scan(&playerUUID, &playerName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	return playerUUID, playerName, true, nil
 }
 
 // MaxPlayersPerAccount 读取管理员配置的单账号可绑定玩家上限。

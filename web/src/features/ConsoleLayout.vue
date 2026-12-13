@@ -19,8 +19,8 @@ const drawer = shallowRef(false)
 const serversExpanded = shallowRef(true)
 const selectedServer = computed(() => String(route.params.serverId ?? ''))
 const serverList = computed(() => servers.data.value ?? [])
-const sectionTitles: Record<string, string> = { overview: '概况', credentials: '接入与凭据', groups: '会话关联', commands: '命令与权限', bindings: '玩家绑定', capabilities: '能力与扩展', settings: '服务器设置' }
-const pageTitle = computed(() => route.meta.title ?? (route.path.includes('/servers/') ? '服务器工作区' : route.path.includes('adapters') ? '适配器 / 群组' : route.path.includes('logs') ? '运行日志' : route.path.includes('servers') ? '服务器列表' : '概览'))
+const sectionTitles: Record<string, string> = { overview: '概况', credentials: '接入与凭据', groups: '会话关联', commands: '命令与权限', bindings: '玩家绑定', capabilities: '能力与扩展', resources: '模板与插件', settings: '服务器设置' }
+const pageTitle = computed(() => route.meta.title ?? (route.path.includes('/servers/') ? '服务器工作区' : route.path.includes('adapters') ? '适配器 / 群组' : route.path.includes('templates') ? '图片模板' : route.path.includes('plugins') ? '插件' : route.path.includes('logs') ? '运行日志' : route.path.includes('servers') ? '服务器列表' : '概览'))
 const documentTitle = computed(() => {
   if (!selectedServer.value) return `${pageTitle.value} · EasybotCE`
   const serverName = serverList.value.find(item => item.id === selectedServer.value)?.name ?? '服务器'
@@ -68,6 +68,8 @@ async function logout() {
         <span class="nav-caption">工作区</span>
         <RouterLink to="/overview" class="nav-link"><LayoutDashboard :size="17" />概览</RouterLink>
         <RouterLink to="/adapters" class="nav-link"><RadioTower :size="17" />适配器 / 群组</RouterLink>
+        <RouterLink to="/templates" class="nav-link"><Blocks :size="17" />图片模板</RouterLink>
+        <RouterLink to="/plugins" class="nav-link"><Blocks :size="17" />插件</RouterLink>
         <div class="nav-caption nav-caption-row">
           <button type="button" class="nav-disclosure" :aria-expanded="serversExpanded" aria-controls="rail-servers" @click="serversExpanded = !serversExpanded"><ChevronRight :size="14" :class="{ expanded: serversExpanded }" /><span>服务器</span><span v-if="servers.data.value" class="nav-count">{{ serverList.length }}</span></button>
           <RouterLink to="/servers" aria-label="管理服务器与添加服务器" title="管理 / 添加服务器" class="plus-link">＋</RouterLink>

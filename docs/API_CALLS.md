@@ -397,15 +397,148 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `/api/v1/servers/{serverId}/commands/*`、`/records/command-identities/*` | 服务器命令、身份、校验、模拟、诊断与审计；模拟不会执行。旧全局命令/绑定和通用 records 中的命令/身份读写返回 410 |
 | `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置；日志查询支持 `serverId`、`adapterId`、`level`、`component`、`requestId`、`q`、`from`、`to` 分页筛选 |
 | `POST /callbacks/qq/{id}` | QQ 官方 Bot 平台回调；使用平台 Ed25519 验签，不使用管理 cookie，也不是 Minecraft 插件 API |
+| `/api/v1/templates/*` | 图片模板导入、详情、删除、重载、预览、草稿与版本，详见第 11 节 |
+| `/api/v1/render-jobs/{renderId}`、`/image` | 渲染任务诊断与受控 PNG 读取 |
+| `/api/v1/plugins/*`、`/api/v1/plugin-pages/*` | 插件安装、生命周期、详情、日志、事件、权限与页面，详见第 12 节 |
+| `/api/v1/servers/{serverId}/templates/*`、`/plugins/*` | 服务器级模板绑定与插件授权，详见第 11、12 节 |
 
 错误通常返回 JSON `{"message":"..."}`；通用参数校验可能返回 `{"code":"validation_error","message":"..."}`。常见 HTTP 状态：`400` 请求/配置错误、`401` 未登录或登录失败、`404` 记录不存在、`409` 记录依赖冲突、`429` 频率限制、`503` 运行时不可用或目标离线。具体路由还可能返回适配器平台错误字段 `code` 和 `retryable`。
 
-## 11. 当前实现边界与验证状态
+## 11. 图片模板与渲染 API
+
+模板资源全局安装，运行权限按服务器授予。所有接口需管理 cookie。
+
+### 11.1 全局模板
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/v1/templates` | 模板摘要列表 |
+| `GET /api/v1/templates/{templateId}` | 模板详情，含 `items`（子模板）、版本与草稿状态 |
+| `POST /api/v1/templates/import` | 上传 ZIP 安装或替换模板，`multipart/form-data`，字段 `file`，上限 64 MiB |
+| `POST /api/v1/templates/import-directory` | 从服务器本地绝对路径安装，body `{"path":"..."}`；仅管理员在可信环境使用 |
+| `POST /api/v1/templates/design` | 保存可视化设计，body 为设计对象；后端编译为普通模板并作为草稿保存 |
+| `DELETE /api/v1/templates/{templateId}` | 删除模板、草稿、历史版本与服务器绑定 |
+| `POST /api/v1/templates/{templateId}/reload` | 从安装目录重新加载并校验 |
+
+模板详情响应示例：
+
+```json
+{
+  "id": "server_status",
+  "name": "服务器状态",
+  "version": "1.0.0",
+  "schemaVersion": 1,
+  "status": "installed",
+  "items": [
+    { "key": "main", "name": "状态卡片", "path": "index.html", "width": 640, "height": 360 }
+  ],
+  "installedAt": "2026-12-12T10:00:00Z",
+  "updatedAt": "2026-12-12T10:00:00Z",
+  "installDir": "..."
+}
+```
+
+### 11.2 草稿与版本
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `POST /api/v1/templates/{templateId}/draft` | 上传 ZIP 作为草稿，不改变当前发布版本 |
+| `POST /api/v1/templates/{templateId}/draft/publish` | 发布草稿，被替换版本自动归档 |
+| `DELETE /api/v1/templates/{templateId}/draft` | 丢弃草稿 |
+| `GET /api/v1/templates/{templateId}/versions` | 历史版本列表，用于回滚 |
+| `POST /api/v1/templates/{templateId}/versions/{version}/rollback` | 回滚到指定版本，当前版本被归档 |
+
+### 11.3 预览与渲染任务
+
+`POST /api/v1/templates/{templateId}/items/{itemKey}/preview` 渲染预览，body：
+
+```json
+{ "context": { "serverId": "<服务器 ID>", "values": { "accent": "#2458a6" } } }
+```
+
+成功返回 `image/png`；响应头 `X-Easybot-Render-Id` 为渲染任务 ID。`serverId` 只用于选择作用域，`no_server` 子模板可以省略；服务器触发渲染时仍必须存在启用绑定。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/v1/render-jobs/{renderId}` | 渲染任务状态、耗时、尺寸、被阻止的请求与控制台日志 |
+| `GET /api/v1/render-jobs/{renderId}/image` | 受控读取渲染 PNG，任务过期或不存在返回 404 |
+| `GET /api/v1/templates/runtime` | 浏览器探测状态，`available:false` 时渲染不可用 |
+
+渲染失败会返回错误消息；浏览器不可用时不会返回伪成功图片。
+
+### 11.4 服务器模板绑定
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/v1/servers/{serverId}/templates` | 该服务器的模板绑定列表 |
+| `PUT /api/v1/servers/{serverId}/templates/{templateId}` | 启用或停用，body `{"enabled":true,"settings":{...}}` |
+| `DELETE /api/v1/servers/{serverId}/templates/{templateId}` | 解除绑定 |
+
+服务器的模板作用域由路径中的 `{serverId}` 决定，请求体不能改写服务器身份。
+
+## 12. 插件 API
+
+插件全局安装，运行与授权按服务器单独配置。
+
+### 12.1 全局插件
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/v1/plugins` | 插件摘要列表 |
+| `GET /api/v1/plugins/{pluginId}` | 详情，含 `apiVersion`、`entry`、`dependencies`、`permissions`、`configSchema` |
+| `POST /api/v1/plugins/import` | 上传插件（ZIP 或 JS），`multipart/form-data` 字段 `file`；可选 `upgrade=true` 表示升级安装 |
+| `DELETE /api/v1/plugins/{pluginId}` | 删除插件；仍被服务器绑定时返回错误 |
+| `POST /api/v1/plugins/{pluginId}/enable`、`disable`、`reload` | 全局资源状态与重载 |
+| `GET /api/v1/plugins/{pluginId}/logs` | 该插件最近日志 |
+| `GET /api/v1/plugins/{pluginId}/events` | 当前事件订阅，不含处理器实现 |
+| `GET /api/v1/plugins/{pluginId}/permissions` | 插件声明的权限 |
+
+全局启用只标记资源可用，不会启动脚本；实际运行必须由服务器绑定触发。
+
+### 12.2 服务器插件授权
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/v1/servers/{serverId}/plugins` | 该服务器的插件绑定列表，含状态、失败次数与错误 |
+| `PUT /api/v1/servers/{serverId}/plugins/{pluginId}` | 保存授权并启用，见下方请求体 |
+| `DELETE /api/v1/servers/{serverId}/plugins/{pluginId}` | 解除绑定并停止实例 |
+| `POST /api/v1/servers/{serverId}/plugins/{pluginId}/enable` | 启动或从熔断隔离中重新启动 |
+| `POST /api/v1/servers/{serverId}/plugins/{pluginId}/disable` | 停止实例，保留授权记录 |
+| `POST /api/v1/servers/{serverId}/plugins/{pluginId}/reload` | 重载实例 |
+
+授权请求体：
+
+```json
+{
+  "enabled": true,
+  "grantedPermissions": ["log", "events", "storage"],
+  "allowedHosts": ["api.example.com"],
+  "config": { "template": "欢迎回来" }
+}
+```
+
+- `grantedPermissions` 必须是插件声明权限的子集，否则返回错误。
+- 未授予的宿主 API 以惰性桩安装，调用无效果。
+- `allowedHosts` 归一化为小写并按字母排序；空白名单等于禁止全部网络访问。
+- 服务器必须存在且启用，否则拒绝绑定。
+
+### 12.3 插件页面
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/v1/plugin-pages?serverId={id}` | 该服务器可见的插件页面 |
+| `GET /api/v1/plugins/{pluginId}/pages/{pageId}?serverId={id}` | 加载页面与数据，body 可选查询参数对象 |
+| `POST /api/v1/plugins/{pluginId}/pages/{pageId}/actions/{action}?serverId={id}` | 执行页面动作，body 为动作输入 JSON |
+
+页面访问要求该服务器上的插件实例正在运行；未授权或未运行返回 `403`。页面 schema 与动作结果都由 WebUI 受控渲染，插件不能注入主页面。
+
+## 13. 当前实现边界与验证状态
 
 - 已实现：Core 的 Bridge v2 WebSocket 服务端、HMAC 挑战认证、封装帧校验、聊天/进退服/死亡/在线人数接收、`SEND_TO_CHAT`、`RUN_COMMAND` 回调等待、绑定相关操作、状态查询和消息同步规则。
 - 未实现：Minecraft 插件本体不在此仓库；`REPORT_PLAYER` 当前无处理分支，`GET_SERVER_INFO` 当前无 Core 出站调用，插件列表能力明确返回 false。不要仅凭协议常量推断这些操作已可用。
 - 已有自动化验证：`go test ./internal/bridge` 覆盖握手、错误鉴权/重放、连接生命周期、部分双向转发、状态与绑定回调。测试使用本地 WebSocket 客户端/替身。
 - 尚未由此文档或自动化测试证明：指定 Minecraft 插件成功加载、真实游戏内聊天双向收发、Paper/Spigot/Folia 兼容、公网 WSS、真实命令执行效果及插件侧权限行为。部署后应先用测试服验证，并把 `online` 状态、游戏内消息和服务器日志作为端到端证据。
+- 模板与插件（第 11、12 节）：真实浏览器渲染已在本机 Edge 验证，生成有效 PNG 并通过渲染任务与受控图片读取校验；真实插件样例已通过自动化验收，覆盖命令、事件、页面、存储、两服隔离与禁用后失效。仍未验证：真实平台图片送达（缺 OneBot/QQ 凭据）、渲染并发压测与最低配置、恶意外链/超大文件/死循环的完整对抗测试集。插件为 Goja 同进程运行，不是操作系统级沙箱。
 
 ## 12. 实现位置
 

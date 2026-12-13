@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"easybot/internal/adapter/types"
 	"easybot/internal/model"
+	"easybot/internal/plugin"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,23 +19,32 @@ import (
 	"time"
 )
 
+type CommandAction struct {
+	Type              string `json:"type"`
+	TemplateID        string `json:"templateId,omitempty"`
+	ItemKey           string `json:"itemKey,omitempty"`
+	TextFallback      string `json:"textFallback,omitempty"`
+	FallbackOnFailure bool   `json:"fallbackOnFailure,omitempty"`
+}
 type TextCommand struct {
-	Keyword      string   `json:"keyword"`
-	Aliases      []string `json:"aliases"`
-	Prefix       string   `json:"prefix"`
-	Match        string   `json:"match"`
-	Reply        string   `json:"reply"`
-	Permission   string   `json:"permission"`
-	IdentityID   string   `json:"identityId"`
-	AdapterIDs   []string `json:"adapterIds"`
-	PeerTypes    []string `json:"peerTypes"`
-	PeerIDs      []string `json:"peerIds"`
-	UserIDs      []string `json:"userIds"`
-	MinArgs      int      `json:"minArgs"`
-	MaxArgs      int      `json:"maxArgs"`
-	UserCooldown int      `json:"userCooldown"`
-	PeerCooldown int      `json:"peerCooldown"`
-	PerMinute    int      `json:"perMinute"`
+	Action         *CommandAction `json:"action,omitempty"`
+	RequireBinding bool           `json:"requireBinding,omitempty"`
+	Keyword        string         `json:"keyword"`
+	Aliases        []string       `json:"aliases"`
+	Prefix         string         `json:"prefix"`
+	Match          string         `json:"match"`
+	Reply          string         `json:"reply"`
+	Permission     string         `json:"permission"`
+	IdentityID     string         `json:"identityId"`
+	AdapterIDs     []string       `json:"adapterIds"`
+	PeerTypes      []string       `json:"peerTypes"`
+	PeerIDs        []string       `json:"peerIds"`
+	UserIDs        []string       `json:"userIds"`
+	MinArgs        int            `json:"minArgs"`
+	MaxArgs        int            `json:"maxArgs"`
+	UserCooldown   int            `json:"userCooldown"`
+	PeerCooldown   int            `json:"peerCooldown"`
+	PerMinute      int            `json:"perMinute"`
 }
 type CommandMember struct {
 	AdapterID string `json:"adapterId"`
@@ -77,9 +87,16 @@ type ScopedCommandRepository interface {
 type CommandSender interface {
 	SendReply(context.Context, string, string, string, string, string) (string, error)
 }
+type ImageTemplateExecutor interface {
+	RenderCommandImage(context.Context, types.Event, string, string) ([]byte, error)
+	SendCommandImage(context.Context, types.Event, []byte) error
+}
 type Commands struct {
 	repository CommandRepository
 	sender     CommandSender
+	images     ImageTemplateExecutor
+	events     CommandEventPublisher
+	plugins    PluginCommandSource
 	logger     *slog.Logger
 	mu         sync.Mutex
 	cooldown   map[string]time.Time
@@ -88,8 +105,57 @@ type Commands struct {
 	now        func() time.Time
 }
 
+// CommandEventPublisher forwards server-scoped command events to plugins.
+type CommandEventPublisher interface {
+	Publish(context.Context, plugin.EventEnvelope) (plugin.PublishResult, error)
+}
+
+// AccountBindingChecker resolves whether a social account is bound on a server.
+type AccountBindingChecker interface {
+	IsAccountBoundForServer(context.Context, string, string, string) (bool, error)
+}
+
 func NewCommands(repo CommandRepository, sender CommandSender, logger *slog.Logger) *Commands {
 	return &Commands{repository: repo, sender: sender, logger: logger, cooldown: map[string]time.Time{}, windows: map[string][]time.Time{}, slots: make(chan struct{}, 4), now: time.Now}
+}
+
+func (s *Commands) SetImageExecutor(executor ImageTemplateExecutor)       { s.images = executor }
+func (s *Commands) SetExtensionPublisher(publisher CommandEventPublisher) { s.events = publisher }
+
+func (s *Commands) publish(ctx context.Context, eventType, serverID string, payload any) {
+	if s.events == nil || serverID == "" {
+		return
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	_, _ = s.events.Publish(ctx, plugin.EventEnvelope{
+		Type: eventType, ServerID: serverID, OccurredAt: time.Now().UTC(), Source: "command",
+		Payload: json.RawMessage(raw),
+	})
+}
+
+// requireBound enforces the optional per-command binding requirement. A missing
+// binding checker fails closed: the command is rejected rather than executed
+// as if the player were bound.
+func (s *Commands) requireBound(ctx context.Context, serverID string, e types.Event) (bool, string) {
+	checker, ok := s.repository.(AccountBindingChecker)
+	if !ok {
+		return false, "binding_check_unavailable"
+	}
+	platform := e.Platform
+	if platform == "" {
+		platform = "qq"
+	}
+	bound, err := checker.IsAccountBoundForServer(ctx, serverID, platform, e.SenderID)
+	if err != nil {
+		return false, "binding_check_failed"
+	}
+	if !bound {
+		return false, "binding_required"
+	}
+	return true, ""
 }
 func ValidateCommandRecord(item Record) error {
 	bad := func(message string) error { return &ValidationError{Message: message} }
@@ -118,7 +184,21 @@ func ValidateCommandRecord(item Record) error {
 	if json.Unmarshal([]byte(item.Detail), &c) != nil {
 		return bad("命令配置必须为 JSON")
 	}
-	if c.Keyword == "" || len(c.Keyword) > 256 || len(c.Prefix) > 32 || len(c.Aliases) > 32 || len(c.Reply) == 0 || len(c.Reply) > 4000 {
+	if c.Action != nil {
+		if c.Action.Type != "text" && c.Action.Type != "image-template" {
+			return bad("命令动作类型无效")
+		}
+		if c.Action.Type == "image-template" {
+			if c.Action.TemplateID == "" || c.Action.ItemKey == "" {
+				return bad("图片命令必须选择模板和子模板")
+			}
+			if c.Action.FallbackOnFailure && (strings.TrimSpace(c.Action.TextFallback) == "" || len(c.Action.TextFallback) > 4000) {
+				return bad("启用图片失败降级时，文本回退内容必须为 1–4000 字节")
+			}
+		}
+	}
+	replyRequired := c.Action == nil || c.Action.Type == "text"
+	if c.Keyword == "" || len(c.Keyword) > 256 || len(c.Prefix) > 32 || len(c.Aliases) > 32 || (replyRequired && len(c.Reply) == 0) || len(c.Reply) > 4000 {
 		return bad("关键词、别名或回复长度无效（回复最多 4000 字节）")
 	}
 	if c.Match != "exact" && c.Match != "regex" {
@@ -427,6 +507,96 @@ func (s *Commands) Handle(ctx context.Context, e types.Event) error {
 	return nil
 }
 
+// PluginCommandSource supplies plugin-registered commands for one server and
+// executes them. A nil source, or a source returning an empty list, leaves the
+// database-owned command path unchanged.
+type PluginCommandSource interface {
+	PluginCommands(serverID string) []plugin.PluginCommandMeta
+	InvokePluginCommand(ctx context.Context, pluginID, serverID, id string, args []string) (any, error)
+}
+
+func (s *Commands) SetPluginCommands(source PluginCommandSource) { s.plugins = source }
+
+// matchPluginCommand applies the same prefix, match mode and keyword rules as
+// database-owned commands, keeping plugin commands indistinguishable to users.
+// The prefix is stripped before matching; a command without a prefix matches
+// the whole message.
+func matchPluginCommand(meta plugin.PluginCommandMeta, content string) ([]string, bool) {
+	text := strings.TrimSpace(content)
+	if len(text) > 8192 {
+		return nil, false
+	}
+	if len(meta.Prefix) > 32 || !strings.HasPrefix(text, meta.Prefix) {
+		return nil, false
+	}
+	text = strings.TrimPrefix(text, meta.Prefix)
+	if meta.Match == "regex" {
+		re, err := regexp.Compile("^(?:" + meta.Keyword + ")$")
+		if err != nil {
+			return nil, false
+		}
+		matches := re.FindStringSubmatch(text)
+		if matches == nil {
+			return nil, false
+		}
+		return matches[1:], true
+	}
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return nil, false
+	}
+	if fields[0] != meta.Keyword && !includes(meta.Aliases, fields[0]) {
+		return nil, false
+	}
+	return fields[1:], true
+}
+
+// handlePluginCommands runs the first matching plugin command for a server. It
+// reports whether a command matched so the database path can be skipped.
+func (s *Commands) handlePluginCommands(ctx context.Context, serverID string, e types.Event) (bool, error) {
+	if s.plugins == nil || serverID == "" {
+		return false, nil
+	}
+	for _, meta := range s.plugins.PluginCommands(serverID) {
+		args, matched := matchPluginCommand(meta, e.Content)
+		if !matched {
+			continue
+		}
+		if meta.Permission == "admin" && e.SenderRole != "admin" && e.SenderRole != "owner" {
+			s.logger.Info("插件命令被拒绝", "plugin", meta.PluginID, "command", meta.ID, "reason", "permission_denied")
+			return true, nil
+		}
+		if meta.Permission == "owner" && e.SenderRole != "owner" {
+			s.logger.Info("插件命令被拒绝", "plugin", meta.PluginID, "command", meta.ID, "reason", "permission_denied")
+			return true, nil
+		}
+		s.publish(ctx, "command.before_execute", serverID, map[string]any{
+			"pluginId": meta.PluginID, "commandId": meta.ID, "args": args,
+			"adapterId": e.AdapterID, "peerType": e.MessageType, "peerId": e.PeerID, "actor": e.SenderID,
+		})
+		result, err := s.plugins.InvokePluginCommand(ctx, meta.PluginID, serverID, meta.ID, args)
+		state, reason := "accepted", "plugin_command_completed"
+		if err != nil {
+			state, reason = "failed", "plugin_command_failed"
+			s.logger.Warn("插件命令执行失败", "plugin", meta.PluginID, "command", meta.ID, "error", err)
+		}
+		s.publish(ctx, "command.after_execute", serverID, map[string]any{
+			"pluginId": meta.PluginID, "commandId": meta.ID, "state": state, "reason": reason, "result": result,
+		})
+		// Deliver a textual result when the plugin returns one; non-string
+		// results are suppressed to avoid leaking structured data into chat.
+		if text, ok := result.(string); ok && text != "" && s.sender != nil {
+			sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if sendErr := s.sendReply(sendCtx, e, text); sendErr != nil {
+				s.logger.Warn("插件命令回复发送失败", "plugin", meta.PluginID, "command", meta.ID, "error", sendErr)
+			}
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
 func (s *Commands) handleForServer(ctx context.Context, serverID string, e types.Event) error {
 	items, scopedEvent, err := s.candidatesForServer(ctx, serverID, e)
 	if err != nil {
@@ -434,6 +604,9 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 		return err
 	}
 	e = scopedEvent
+	if handled, err := s.handlePluginCommands(ctx, serverID, e); err != nil || handled {
+		return err
+	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	for _, item := range items {
 		d, c := s.inspect(ctx, item, e)
@@ -442,6 +615,12 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 		}
 		if d.Allowed {
 			if reason := s.limits(item.ID, c, e, false); reason != "" {
+				d.Allowed = false
+				d.Reason = reason
+			}
+		}
+		if d.Allowed && c.RequireBinding {
+			if bound, reason := s.requireBound(ctx, e.ServerID, e); !bound {
 				d.Allowed = false
 				d.Reason = reason
 			}
@@ -473,10 +652,35 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 			audit.State = "rejected"
 			audit.Reason = d.Reason
 		} else {
+			s.publish(ctx, "command.before_execute", e.ServerID, map[string]any{
+				"commandId": item.ID, "keyword": c.Keyword, "args": d.Args,
+				"adapterId": e.AdapterID, "peerType": e.MessageType, "peerId": e.PeerID, "actor": e.SenderID,
+				"eventId": eventID,
+			})
 			select {
 			case s.slots <- struct{}{}:
 				sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				if s.sender == nil {
+				imageFailure := ""
+				if c.Action != nil && c.Action.Type == "image-template" {
+					if s.images == nil {
+						err = fmt.Errorf("template renderer unavailable")
+						imageFailure = "template_renderer_unavailable"
+					} else if png, renderErr := s.images.RenderCommandImage(sendCtx, e, c.Action.TemplateID, c.Action.ItemKey); renderErr != nil {
+						err = fmt.Errorf("template render: %w", renderErr)
+						imageFailure = "template_render_failed"
+					} else if sendErr := s.images.SendCommandImage(sendCtx, e, png); sendErr != nil {
+						err = fmt.Errorf("image delivery: %w", sendErr)
+						imageFailure = "image_delivery_failed"
+					}
+					if err != nil && c.Action.FallbackOnFailure && c.Action.TextFallback != "" && s.sender != nil {
+						fallbackErr := s.sendReply(sendCtx, e, c.Action.TextFallback)
+						if fallbackErr == nil {
+							err = nil
+						} else {
+							err = fmt.Errorf("%s; fallback: %w", err, fallbackErr)
+						}
+					}
+				} else if s.sender == nil {
 					err = fmt.Errorf("sender unavailable")
 				} else {
 					err = s.sendReply(sendCtx, e, d.Reply)
@@ -485,9 +689,19 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 				<-s.slots
 				audit.State = "accepted"
 				audit.Reason = "platform_accepted"
+				if c.Action != nil && c.Action.Type == "image-template" {
+					if err == nil && imageFailure == "" {
+						audit.Reason = "image_delivered"
+					} else if imageFailure != "" {
+						audit.Reason = imageFailure + "_fallback_sent"
+					}
+				}
 				if err != nil {
 					audit.State = "failed"
 					audit.Reason = "send_failed_or_unconfirmed"
+					if c.Action != nil && c.Action.Type == "image-template" {
+						audit.Reason = "image_delivery_failed"
+					}
 					if apiErr, ok := err.(*types.APIError); ok {
 						audit.Reason = apiErr.Code
 					}
@@ -502,6 +716,11 @@ func (s *Commands) handleForServer(ctx context.Context, serverID string, e types
 			s.logger.Error("命令审计写入失败", "server_id", e.ServerID, "execution", audit.ID)
 			return err
 		}
+		s.publish(ctx, "command.after_execute", e.ServerID, map[string]any{
+			"commandId": item.ID, "state": audit.State, "reason": audit.Reason,
+			"durationMs": audit.DurationMS, "eventId": eventID, "executionId": audit.ID,
+			"image": c.Action != nil && c.Action.Type == "image-template",
+		})
 		s.logger.Info("命令处理", "server_id", e.ServerID, "command", item.ID, "adapter", e.AdapterID, "peer", e.PeerID, "event", eventID, "result", audit.State, "reason", audit.Reason, "duration_ms", audit.DurationMS)
 		return nil // one matched command per event; stable ID order resolves collisions
 	}

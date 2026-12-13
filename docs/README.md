@@ -18,6 +18,9 @@
 | [PLAN.md](PLAN.md) | 历史规划 | 初始重建规划基线，不代表当前承诺或实现状态 |
 | [REMAINING_PLAN.md](REMAINING_PLAN.md) | 历史规划 | 后续产品策划和已执行工作包背景，不代表当前实现状态 |
 | [DEVELOP_REVIEW_FIXES.md](DEVELOP_REVIEW_FIXES.md) | 历史记录 | 指定基线版本的代码审查修复对照 |
+| [ASSET_RUNTIME.md](ASSET_RUNTIME.md) | 当前契约 | 图片模板和脚本插件清单、权限表、运行环境与兼容验证矩阵 |
+| [TEMPLATE_DEVELOPMENT.md](TEMPLATE_DEVELOPMENT.md) | 当前指南 | 图片模板开发：包结构、渲染上下文、资源限制、发布与调试 |
+| [PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md) | 当前指南 | 插件开发：包结构、十项权限、宿主 API、事件命令页面与调试 |
 
 ## 架构决策
 

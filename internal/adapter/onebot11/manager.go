@@ -378,6 +378,26 @@ func (m *Manager) Capabilities(ctx context.Context, id string) ([]string, error)
 }
 
 func (m *Manager) Send(ctx context.Context, id, messageType, peerID, message string) (string, error) {
+	return m.send(ctx, id, messageType, peerID, message)
+}
+
+// SendMessage sends a OneBot message segment or text. It is intentionally
+// exposed as a narrow capability for image-template replies; callers must
+// provide an already authenticated adapter and conversation target.
+func (m *Manager) SendMessage(ctx context.Context, id, messageType, peerID string, message any) (string, error) {
+	runtime := m.get(id)
+	if runtime == nil {
+		return "", &APIError{Code: "adapter_offline", Message: "适配器尚未启动", Retryable: true}
+	}
+	if sender, ok := runtime.(interface {
+		SendMessage(context.Context, string, string, any) (string, error)
+	}); ok {
+		return sender.SendMessage(ctx, messageType, peerID, message)
+	}
+	return "", &APIError{Code: "adapter_unsupported", Message: "适配器不支持结构化消息", Retryable: false}
+}
+
+func (m *Manager) send(ctx context.Context, id, messageType, peerID, message string) (string, error) {
 	runtime := m.get(id)
 	if runtime == nil {
 		return "", &APIError{Code: "adapter_offline", Message: "OneBot 适配器尚未启动", Retryable: true}

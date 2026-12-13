@@ -13,6 +13,7 @@ const save = useAction()
 const refresh = useAction()
 const groups = useQuery({ queryKey: computed(() => ['server-groups', props.serverId]), queryFn: () => api.groups(props.serverId) })
 const identities = useQuery({ queryKey: computed(() => ['command-identities', props.serverId]), queryFn: () => api.commandRecords(props.serverId, 'command-identities') })
+const templates = useQuery({ queryKey: ['templates'], queryFn: api.templates })
 const linkedGroups = computed(() => groups.data.value?.filter(group => group.linked) ?? [])
 const name = shallowRef('')
 const enabled = shallowRef(true)
@@ -38,6 +39,13 @@ function numberField(key: string, fallback = 0) {
 }
 const keyword = textField('keyword'), prefix = textField('prefix'), match = textField('match', 'exact'), reply = textField('reply')
 const permission = textField('permission', 'all'), identityId = textField('identityId')
+const actionType = computed({ get: () => (parsed.value?.action as Record<string,unknown> | undefined)?.type === 'image-template' ? 'image-template' : 'text', set: (value:string) => { if(value==='text') patch('action',{type:'text'}); else patch('action',{type:'image-template',templateId:'',itemKey:'',fallbackOnFailure:true,textFallback:reply.value}) } })
+const actionConfig = computed(() => parsed.value?.action as Record<string,unknown> | undefined)
+const selectedTemplate = computed(() => String(actionConfig.value?.templateId ?? ''))
+const selectedItem = computed({ get: () => String(actionConfig.value?.itemKey ?? ''), set: (value:string) => patch('action',{...actionConfig.value,type:'image-template',itemKey:value}) })
+const fallbackEnabled = computed({ get: () => actionConfig.value?.fallbackOnFailure === true, set: (value:boolean) => patch('action',{...actionConfig.value,fallbackOnFailure:value}) })
+const fallbackText = computed({ get: () => String(actionConfig.value?.textFallback ?? ''), set: (value:string) => patch('action',{...actionConfig.value,textFallback:value}) })
+const requireBinding = computed({ get: () => parsed.value?.requireBinding === true, set: (value: boolean) => patch('requireBinding', value) })
 const adapterIds = listField('adapterIds'), peerTypes = listField('peerTypes'), peerIds = listField('peerIds'), userIds = listField('userIds'), aliases = listField('aliases')
 const aliasesText = computed({ get: () => aliases.value.join('\n'), set: (value: string) => { aliases.value = value.split(/[\n,，]/).map(item => item.trim()).filter(Boolean) } })
 const usersText = computed({ get: () => userIds.value.join('\n'), set: (value: string) => { userIds.value = value.split(/[\n,，]/).map(item => item.trim()).filter(Boolean) } })
@@ -135,7 +143,7 @@ async function reloadDependencies() {
           <label>最少参数<input v-model.number="minArgs" type="number" min="0" max="32" step="1" required></label><label>最多参数<input v-model.number="maxArgs" type="number" :min="Number(minArgs) || 0" max="32" step="1" required></label>
           <label>用户冷却（秒）<input v-model.number="userCooldown" type="number" min="0" max="86400" step="1" required></label><label>会话冷却（秒）<input v-model.number="peerCooldown" type="number" min="0" max="86400" step="1" required></label><label>每分钟限额<input v-model.number="perMinute" type="number" min="1" max="600" step="1" required></label>
         </div><p class="muted">冷却填 0 表示关闭；最多参数填 0 表示不接受参数。每分钟限额允许 1–600 次。</p></fieldset>
-        <fieldset :disabled="!parsed" class="editor-section"><h3>回复内容</h3><label>回复模板<textarea v-model="reply" required rows="5" placeholder="你好，{sender}"></textarea><small>{{ replyBytes }} / 4000 字节。支持 {sender}、{senderId}、{peerId}、{args} 和 {arg1}–{arg32}。</small></label></fieldset>
+        <fieldset :disabled="!parsed" class="editor-section"><h3>命令动作</h3><label class="check-line"><input v-model="requireBinding" type="checkbox">仅已绑定该服务器的玩家可用</label><small>开启后，未绑定的发送者不会执行，并记录为 binding_required。</small><label>动作类型<select v-model="actionType"><option value="text">文本回复</option><option value="image-template">渲染图片模板</option></select></label><template v-if="actionType === 'image-template'"><label>图片模板<select :value="selectedTemplate" @change="patch('action',{...actionConfig,type:'image-template',templateId:($event.target as HTMLSelectElement).value,itemKey:''})"><option value="">请选择已导入的模板</option><option v-for="item in templates.data.value" :key="item.id" :value="item.id">{{ item.name }} · {{ item.id }}</option></select></label><label>子模板 key<input :value="selectedItem" required placeholder="例如 status" @input="selectedItem = ($event.target as HTMLInputElement).value"></label><label class="check-line"><input v-model="fallbackEnabled" type="checkbox">图片渲染或投递失败时回退为文本</label><label v-if="fallbackEnabled">回退文本<textarea v-model="fallbackText" rows="3" maxlength="4000" placeholder="模板不可用时发送此文本"></textarea></label><small v-if="templates.isError.value" class="inline-error">模板列表读取失败：{{ templates.error.value?.message }}</small></template><template v-else><label>回复模板<textarea v-model="reply" required rows="5" placeholder="你好，{sender}"></textarea><small>{{ replyBytes }} / 4000 字节。支持 {sender}、{senderId}、{peerId}、{args} 和 {arg1}–{arg32}。</small></label></template></fieldset>
         <details :open="advanced" class="editor-section advanced-json" @toggle="advanced = ($event.target as HTMLDetailsElement).open"><summary>高级 JSON（可选）</summary><p class="muted">与上方字段同步。未展示的原有字段会保留；无效 JSON 需先修正才能使用结构化表单。</p><label>完整命令配置<textarea v-model="raw" rows="14" spellcheck="false" :aria-invalid="!parsed"></textarea></label><p v-if="!parsed" class="inline-error" role="alert">请输入有效的 JSON 对象，不能是数组或 null。</p></details>
         <p v-if="validationError || save.error.value" class="inline-error" role="alert">{{ validationError || save.error.value }}</p>
         <footer class="editor-footer"><span class="muted" role="status">{{ dirty ? '有未保存修改，可在下方模拟当前草稿' : '配置仅应用于当前服务器' }}</span><div class="row-actions"><ActionButton :disabled="save.pending.value" @click="close">取消</ActionButton><ActionButton type="submit" variant="primary" :busy="save.pending.value" busy-label="保存中…">保存命令</ActionButton></div></footer>
