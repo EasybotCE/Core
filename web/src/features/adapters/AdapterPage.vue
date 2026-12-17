@@ -150,6 +150,7 @@ function applyConfig(type: string, config: Record<string, unknown>) {
           : String(value ?? '')
   }
   fields.value = next
+  // 旧版本保存过 QQ 的接入模式；Webhook 已移除，读入时直接丢弃，避免继续随配置回写。
   extra.value = Object.fromEntries(
     Object.entries(config).filter(([key]) => !known.has(key) && !key.endsWith('Configured') && !(type === 'QQBot' && key === 'Mode')),
   )
@@ -171,9 +172,6 @@ function resetForm(type: string) {
 
 function buildConfig() {
   const config: Record<string, unknown> = { ...extra.value }
-  if (adapterType.value === 'QQBot') {
-    config.Mode = 'gateway'
-  }
   const fallback = defaultsFor(adapterType.value)
   for (const field of fieldsForType.value) {
     const value = fields.value[field.key]
@@ -286,7 +284,7 @@ function refreshAdapters() {
             <input v-model="adapterName" required maxlength="100" placeholder="例如：主群机器人" />
           </label>
           <p v-if="adapterType === 'QQBot'" class="notice">
-            接入模式：Gateway（WebSocket 长连接）
+            接入方式：Gateway（WebSocket 长连接），无需配置公网回调地址。
           </p>
 
           <template v-for="field in fieldsForType" :key="field.key">
@@ -316,7 +314,7 @@ function refreshAdapters() {
             </label>
           </template>
 
-          <p class="muted">凭据保存后只显示“已配置”，不会回显明文；未展示的原有配置字段会原样保留。</p>
+          <p class="muted">凭据保存后只显示“已配置”，不会回显明文；未展示的原有配置字段会原样保留（已废弃的接入模式除外）。</p>
           <p v-if="formError || saveAdapter.error.value" class="inline-error" role="alert">{{ formError || saveAdapter.error.value?.message }}</p>
           <footer class="form-footer">
             <ActionButton :disabled="saveAdapter.isPending.value" @click="creating = false">取消</ActionButton>

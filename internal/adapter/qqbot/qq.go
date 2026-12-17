@@ -43,11 +43,13 @@ const (
 	qqTokenURL       = "https://bots.qq.com/app/getAppAccessToken"
 	qqGatewayPath    = "/gateway"
 	qqDefaultIntents = (1 << 0) | (1 << 25) | (1 << 30)
+	// QQ 官方 Bot 只通过 Gateway WebSocket 长连接接收事件。
+	qqTransport = "gateway"
 )
 
 // QQConfig is the official QQ Bot credential and Gateway configuration.
+// Legacy "Mode" keys from configurations saved before Webhook removal are ignored.
 type QQConfig struct {
-	Mode       string `json:"Mode"`
 	AppID      string `json:"AppID"`
 	BotOpenID  string `json:"BotOpenID"`
 	AppSecret  string `json:"AppSecret"`
@@ -86,12 +88,6 @@ func ParseQQConfig(raw json.RawMessage) (QQConfig, error) {
 		if c.AppSecret == "" {
 			c.AppSecret = aliases.AppSecret
 		}
-	}
-	if c.Mode == "" {
-		c.Mode = "gateway"
-	}
-	if c.Mode != "gateway" && c.Mode != "webhook" {
-		return QQConfig{}, &APIError{Code: "adapter_config_invalid", Message: "QQ 接入模式必须为 gateway 或 webhook"}
 	}
 	if c.Heartbeat < 1000 || c.Heartbeat > 300000 {
 		c.Heartbeat = 30000
@@ -154,7 +150,7 @@ func NewQQRuntime(id string, config QQConfig, onEvent func(Event)) *QQRuntime {
 	return &QQRuntime{id: id, config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
-// SetLogger must be called before Start or Webhook delivery begins.
+// SetLogger must be called before Start begins.
 func (r *QQRuntime) SetLogger(logger *slog.Logger) {
 	if logger != nil {
 		r.logger = logger.With("adapter", r.id)
@@ -174,7 +170,7 @@ func (r *QQRuntime) Start(parent context.Context) error {
 	ctx, cancel := context.WithCancel(parent)
 	r.cancel = cancel
 	r.done = make(chan struct{})
-	r.status = Status{State: StateStarting, ConnectionID: newEcho(), Transport: r.config.Mode}
+	r.status = Status{State: StateStarting, ConnectionID: newEcho(), Transport: qqTransport}
 	r.mu.Unlock()
 	go r.run(ctx)
 	return nil
@@ -210,40 +206,6 @@ func (r *QQRuntime) run(ctx context.Context) {
 		r.mu.Unlock()
 		close(r.done)
 	}()
-	if r.config.Mode == "webhook" {
-		backoff := time.Second
-		for {
-			if _, err := r.accessToken(ctx); err == nil {
-				break
-			} else {
-				r.fail(err)
-				var apiErr *APIError
-				if errors.As(err, &apiErr) && !apiErr.Retryable {
-					r.mu.Lock()
-					r.status.State = StateFailed
-					r.mu.Unlock()
-					return
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(backoff):
-				}
-				backoff *= 2
-				if backoff > 30*time.Second {
-					backoff = 30 * time.Second
-				}
-			}
-		}
-		r.mu.Lock()
-		r.status.State = StateConnected
-		r.status.ConnectionID = "webhook-ready"
-		r.status.LastError = ""
-		r.status.LastErrorCode = ""
-		r.mu.Unlock()
-		<-ctx.Done()
-		return
-	}
 	backoff := time.Second
 	for ctx.Err() == nil {
 		if err := r.connect(ctx); err != nil {
@@ -432,7 +394,7 @@ func (r *QQRuntime) readGateway(ctx context.Context) error {
 }
 
 func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
-	r.logger.Info("收到 QQ 平台事件", "event", kind, "transport", r.config.Mode)
+	r.logger.Info("收到 QQ 平台事件", "event", kind, "transport", qqTransport)
 	var d struct {
 		ID       string `json:"id"`
 		Content  string `json:"content"`
@@ -800,9 +762,6 @@ func TestQQConnection(ctx context.Context, config QQConfig) (map[string]any, err
 	token, err := r.accessToken(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if config.Mode == "webhook" {
-		return map[string]any{"connected": false, "authenticated": true, "testScope": "token_only", "notice": "需要另行完成公网 Webhook 地址验证和事件投递"}, nil
 	}
 	var g qqGateway
 	if config.GatewayURL != "" {

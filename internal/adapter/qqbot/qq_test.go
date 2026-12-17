@@ -21,6 +21,9 @@ func TestParseQQConfigDefaultsAndValidation(t *testing.T) {
 	if _, err := ParseQQConfig(json.RawMessage(`{"AppID":"app","AppSecret":"secret","HeartbeatInterval":10}`)); err != nil {
 		t.Fatalf("invalid low heartbeat should use safe default: %v", err)
 	}
+	if _, err := ParseQQConfig(json.RawMessage(`{"AppID":"app","AppSecret":"secret","Mode":"webhook"}`)); err != nil {
+		t.Fatalf("legacy webhook mode should be ignored: %v", err)
+	}
 }
 
 func TestQQErrorDetailsPreservePlatformReasonWithoutSecrets(t *testing.T) {
