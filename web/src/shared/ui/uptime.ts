@@ -32,3 +32,7 @@ export function formatUptime(totalSeconds: number): string {
   if (minutes > 0) return `${minutes}m ${pad(secs)}s`
   return `${secs}s`
 }
+
+export function elapsedSecondsSince(nowMs: number, syncedAtMs: number): number {
+  return Math.max(0, Math.floor((nowMs - syncedAtMs) / 1000))
+}

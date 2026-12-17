@@ -11,6 +11,7 @@ import UiModal from '../../shared/ui/UiModal.vue'
 import { confirmAction, reportAction, useAction } from '../../shared/ui/feedback'
 import { resolveStatus } from '../../shared/ui/status'
 import { api } from '../../shared/api'
+import { retainedAdapterConfig } from './adapterConfig'
 import type { Entry } from '../../models'
 
 type FieldKind = 'text' | 'password' | 'number' | 'switch' | 'select'
@@ -151,9 +152,7 @@ function applyConfig(type: string, config: Record<string, unknown>) {
   }
   fields.value = next
   // 旧版本保存过 QQ 的接入模式；Webhook 已移除，读入时直接丢弃，避免继续随配置回写。
-  extra.value = Object.fromEntries(
-    Object.entries(config).filter(([key]) => !known.has(key) && !key.endsWith('Configured') && !(type === 'QQBot' && key === 'Mode')),
-  )
+  extra.value = retainedAdapterConfig(type, config, known)
   configured.value = {
     accessTokenConfigured: config.accessTokenConfigured === true,
     appSecretConfigured: config.appSecretConfigured === true,

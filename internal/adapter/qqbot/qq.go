@@ -350,7 +350,13 @@ func (r *QQRuntime) readGateway(ctx context.Context) error {
 			}
 			switch p.Op {
 			case 0:
-				if err := r.dispatch(p.T, p.D); err != nil {
+				// RESUMED carries an empty or omitted d payload. Handle this
+				// control event before dispatch decodes message data.
+				if p.T == "RESUMED" {
+					r.mu.Lock()
+					r.status.State = StateConnected
+					r.mu.Unlock()
+				} else if err := r.dispatch(p.T, p.D); err != nil {
 					result <- err
 					return
 				}
@@ -423,11 +429,6 @@ func (r *QQRuntime) dispatch(kind string, raw json.RawMessage) error {
 		e.OccurredAt = timestamp.UTC()
 	}
 	switch kind {
-	case "RESUMED":
-		r.mu.Lock()
-		r.status.State = StateConnected
-		r.mu.Unlock()
-		return nil
 	case "GROUP_ADD_ROBOT", "GROUP_MSG_RECEIVE", "GROUP_DEL_ROBOT", "GROUP_MSG_REJECT":
 		e.Type = "notice"
 		e.MessageType = "group"

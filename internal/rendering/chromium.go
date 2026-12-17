@@ -108,17 +108,21 @@ func (r *ChromiumRenderer) release() { <-r.sem }
 // default Edge/Chrome profile; an already-running desktop instance would then
 // also conflict with the renderer's profile lock.
 func (r *ChromiumRenderer) execOptions(path string) ([]chromedp.ExecAllocatorOption, error) {
+	return r.execOptionsWithProfile(path, r.cfg.UserDataDir)
+}
+
+func (r *ChromiumRenderer) execOptionsWithProfile(path, profile string) ([]chromedp.ExecAllocatorOption, error) {
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	opts = append(opts, chromedp.ExecPath(path), chromedp.Flag("disable-gpu", true), chromedp.Flag("disable-extensions", true))
 	opts = append(opts, chromedp.Flag("disable-crash-reporter", true), chromedp.Flag("no-crash-upload", true))
 	if r.cfg.NoSandbox {
 		opts = append(opts, chromedp.Flag("no-sandbox", true))
 	}
-	if r.cfg.UserDataDir != "" {
-		if err := os.MkdirAll(r.cfg.UserDataDir, 0700); err != nil {
+	if profile != "" {
+		if err := os.MkdirAll(profile, 0700); err != nil {
 			return nil, fmt.Errorf("create Chromium profile directory: %w", err)
 		}
-		opts = append(opts, chromedp.UserDataDir(r.cfg.UserDataDir))
+		opts = append(opts, chromedp.UserDataDir(profile))
 	}
 	return opts, nil
 }
@@ -128,10 +132,7 @@ func (r *ChromiumRenderer) allocator() (context.Context, error) {
 	if r.allocCtx != nil {
 		return r.allocCtx, nil
 	}
-	path := r.cfg.Executable
-	if path == "" {
-		path = detectChromium()
-	}
+	path := r.executablePath()
 	if path == "" {
 		return nil, ErrUnavailable
 	}
@@ -418,10 +419,7 @@ func urlPathUnescape(v string) (string, error) {
 }
 func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 	checked := time.Now().UTC()
-	path := r.cfg.Executable
-	if path == "" {
-		path = detectChromium()
-	}
+	path := r.executablePath()
 	st := RuntimeStatus{CheckedAt: checked, Executable: path}
 	if path == "" {
 		st.Error = "Chromium executable not found"
@@ -430,7 +428,14 @@ func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	opts, err := r.execOptions(path)
+	profile, err := newProbeProfile(r.cfg.UserDataDir)
+	if err != nil {
+		st.Error = fmt.Errorf("create Chromium probe profile: %w", err).Error()
+		r.setStatus(st)
+		return st
+	}
+	defer os.RemoveAll(profile)
+	opts, err := r.execOptionsWithProfile(path, profile)
 	if err != nil {
 		st.Error = err.Error()
 		r.setStatus(st)
@@ -458,6 +463,29 @@ func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 }
 func (r *ChromiumRenderer) setStatus(st RuntimeStatus) { r.mu.Lock(); r.status = st; r.mu.Unlock() }
 func (r *ChromiumRenderer) Status() RuntimeStatus      { r.mu.Lock(); defer r.mu.Unlock(); return r.status }
+func (r *ChromiumRenderer) executablePath() string {
+	return resolveChromiumExecutable(r.cfg.Executable, os.Stat, detectChromium)
+}
+
+func resolveChromiumExecutable(configured string, stat func(string) (os.FileInfo, error), fallback func() string) string {
+	if path := strings.TrimSpace(configured); path != "" {
+		if st, err := stat(path); err == nil && !st.IsDir() {
+			return path
+		}
+	}
+	return fallback()
+}
+
+func newProbeProfile(base string) (string, error) {
+	if base == "" {
+		return os.MkdirTemp("", "easybot-chromium-probe-")
+	}
+	if err := os.MkdirAll(base, 0700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(base, ".easybot-chromium-probe-")
+}
+
 func detectChromium() string {
 	return detectChromiumWith(runtime.GOOS, os.Getenv, exec.LookPath, os.Stat)
 }

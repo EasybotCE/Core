@@ -74,3 +74,40 @@ func TestDetectChromiumWithPrioritizesEnvAndWindowsStandardPaths(t *testing.T) {
 		}
 	})
 }
+
+func TestChromiumRendererFallsBackFromInvalidExplicitExecutable(t *testing.T) {
+	valid := filepath.Join(t.TempDir(), "browser.exe")
+	stat := func(path string) (os.FileInfo, error) {
+		if path == valid {
+			return fakeFileInfo{}, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	fallback := func() string { return "system-browser" }
+	if got := resolveChromiumExecutable("  "+valid+"  ", stat, fallback); got != valid {
+		t.Fatalf("trimmed configured path = %q, want %q", got, valid)
+	}
+	if got := resolveChromiumExecutable("  C:\\missing\\browser.exe  ", stat, fallback); got != "system-browser" {
+		t.Fatalf("invalid configured path = %q, want system-browser fallback", got)
+	}
+	if got := resolveChromiumExecutable("   ", stat, fallback); got != "system-browser" {
+		t.Fatalf("blank configured path = %q, want system-browser fallback", got)
+	}
+}
+
+func TestProbeProfileUsesUniqueChildOfConfiguredProfile(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "configured-profile")
+	first, err := newProbeProfile(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(first)
+	second, err := newProbeProfile(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(second)
+	if filepath.Dir(first) != base || filepath.Dir(second) != base || first == second {
+		t.Fatalf("probe profiles must be unique children of configured profile: %q, %q", first, second)
+	}
+}
