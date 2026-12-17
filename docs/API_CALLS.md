@@ -396,7 +396,6 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `/api/v1/servers/{serverId}/bindings/*` | 服务器绑定管理，详见第 9 节 |
 | `/api/v1/servers/{serverId}/commands/*`、`/records/command-identities/*` | 服务器命令、身份、校验、模拟、诊断与审计；模拟不会执行。旧全局命令/绑定和通用 records 中的命令/身份读写返回 410 |
 | `GET /api/v1/logs`、`GET /api/v1/logs/status`、`PUT /api/v1/logs/settings` | 日志查询、状态和设置；日志查询支持 `serverId`、`adapterId`、`level`、`component`、`requestId`、`q`、`from`、`to` 分页筛选 |
-| `POST /callbacks/qq/{id}` | QQ 官方 Bot 平台回调；使用平台 Ed25519 验签，不使用管理 cookie，也不是 Minecraft 插件 API |
 | `/api/v1/templates/*` | 图片模板导入、详情、删除、重载、预览、草稿与版本，详见第 11 节 |
 | `/api/v1/render-jobs/{renderId}`、`/image` | 渲染任务诊断与受控 PNG 读取 |
 | `/api/v1/plugins/*`、`/api/v1/plugin-pages/*` | 插件安装、生命周期、详情、日志、事件、权限与页面，详见第 12 节 |
