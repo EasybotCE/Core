@@ -40,7 +40,7 @@ import zh from 'antd/locale/zh_CN'
 import en from 'antd/locale/en_US'
 import { useTranslation } from 'react-i18next'
 import icon from '../../assets/icon.svg'
-import { api, go, id, Load, PageBoundary, useData, useText, type Server } from './common'
+import { api, go, id, Load, PagePath, PageBoundary, useData, useText, type Server } from './common'
 import Dashboard from './Dashboard'
 import './style.css'
 const Sync = lazy(() => import('./Sync'))
@@ -222,6 +222,13 @@ function Shell({ logout }: { logout: () => void }) {
     window.addEventListener('hashchange', change)
     return () => window.removeEventListener('hashchange', change)
   }, [reloadServers])
+  useEffect(() => {
+    if (path.split('?')[0] !== 'bindings') return
+    const params = new URLSearchParams(path.split('?')[1])
+    params.set('bound', 'true')
+    params.delete('page')
+    location.replace('#/players?' + params)
+  }, [path])
   const [page, sid] = path.split('?')[0].split('/')
   const selected = page === 'servers' && sid ? page + '/' + sid : page
   const labels: Record<string, string> = {
@@ -240,7 +247,6 @@ function Shell({ logout }: { logout: () => void }) {
     data: t('数据中心', 'Data center'),
     players: t('玩家档案', 'Player profiles'),
     people: t('社交账号', 'Social accounts'),
-    bindings: t('绑定关系', 'Bindings'),
     fleet: t('服务器', 'Servers'),
     servers: t('服务器管理', 'Manage servers'),
     logs: t('日志', 'Logs'),
@@ -275,10 +281,13 @@ function Shell({ logout }: { logout: () => void }) {
       })),
     ]),
     item('sync', <ApartmentOutlined />),
-    item('data', <DatabaseOutlined />, [item('players'), item('people'), item('bindings')]),
+    item('data', <DatabaseOutlined />, [item('players'), item('people')]),
     item('logs', <FileTextOutlined />),
   ]
   const current = page === 'servers' && servers.data?.find((s) => id(s.id) === sid)
+  const parent = items.find(
+    (i) => i && 'children' in i && i.children?.some((child) => child?.key === page),
+  )?.key
   const nav = (
     <div className="nav">
       <Brand compact={!mobile && fold} />
@@ -353,10 +362,21 @@ function Shell({ logout }: { logout: () => void }) {
         <Layout.Content>
           <div className="workspace" key={page === 'servers' ? selected : path.split('?')[0]}>
             <PageBoundary>
+              {!(current || (page === 'groups' && sid)) && (
+                <PagePath
+                  items={
+                    page === 'dashboard'
+                      ? []
+                      : [...(parent ? [{ title: labels[String(parent)] }] : []), { title }]
+                  }
+                />
+              )}
               <Suspense fallback={<Spin />}>
-                {page === 'sync' ? (
+                {page === 'bindings' ? (
+                  <Spin />
+                ) : page === 'sync' ? (
                   <Sync servers={servers} />
-                ) : ['players', 'people', 'bindings'].includes(page) ? (
+                ) : page === 'players' || page === 'people' ? (
                   <Directory kind={page} servers={servers} />
                 ) : page === 'servers' ? (
                   <Servers servers={servers} sid={sid} />

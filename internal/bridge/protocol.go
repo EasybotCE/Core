@@ -2,6 +2,7 @@
 package bridge
 
 import (
+	adaptertypes "easybot/internal/adapter/types"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -131,6 +132,26 @@ type SendToChatPacket struct {
 	ExecOp     string `json:"exec_op"`
 	Text       string `json:"text"`
 	Extra      []any  `json:"extra,omitempty"`
+}
+
+func bridgeSegments(segments []adaptertypes.Segment) []any {
+	types := map[string]int{"text": 2, "image": 3, "at": 4, "file": 5, "reply": 6, "face": 7}
+	out := make([]any, 0, len(segments))
+	for _, segment := range segments {
+		typ, ok := types[segment.Type]
+		if !ok {
+			continue
+		}
+		item := map[string]any{"type": typ}
+		for key, value := range segment.Data {
+			item[key] = value
+		}
+		out = append(out, item)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // RunCommandPacket asks the plugin to execute a command as a player or from the

@@ -117,6 +117,7 @@ type ManagerOptions struct {
 type server struct {
 	cleanup         application.Cleanup
 	syncMu          sync.Mutex
+	accessMu        sync.Mutex
 	managers        ManagerOptions
 	templates       TemplateManager
 	renderer        TemplateRenderer

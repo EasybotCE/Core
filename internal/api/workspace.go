@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"easybot/internal/application"
 	"easybot/internal/bridge"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 )
 
 func (s *server) workspaceRoutes(m *http.ServeMux) {
@@ -26,9 +28,22 @@ func (s *server) workspaceRoutes(m *http.ServeMux) {
 	}
 }
 func problem(w http.ResponseWriter, msg string) { writeJSON(w, 400, map[string]string{"message": msg}) }
+func (s *server) saveAccess(ctx context.Context, id string, a model.Access) (model.Access, error) {
+	// Serialize the read/write pair only. Never hold the lock while waiting for the plugin.
+	s.accessMu.Lock()
+	defer s.accessMu.Unlock()
+	var previous model.Access
+	if err := s.store.State(ctx, "access", id, "policy", &previous); err != nil {
+		return model.Access{}, err
+	}
+	added := a.NewBans(previous, time.Now())
+	return added, s.store.WriteState(ctx, "access", id, "policy", a, true)
+}
+
 func (s *server) accessPolicy(w http.ResponseWriter, r *http.Request) {
 	id, ctx := r.PathValue("serverId"), r.Context()
 	var a model.Access
+	result := bridge.BanResult{State: "unchanged"}
 	if r.Method == "PUT" {
 		if !decode(w, r, &a) {
 			return
@@ -43,9 +58,20 @@ func (s *server) accessPolicy(w http.ResponseWriter, r *http.Request) {
 			seen[k] = true
 			a.Entries[i].Identity = k
 		}
-		if e := s.store.WriteState(ctx, "access", id, "policy", a, true); e != nil {
+		added, e := s.saveAccess(ctx, id, a)
+		if e != nil {
 			writeStoreError(w, e)
 			return
+		}
+		if len(added.Entries) > 0 {
+			if s.bridgeManager == nil {
+				result.State = "offline"
+			} else {
+				// Complete enforcement even if the browser navigates away after the write.
+				deadline, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				result = s.bridgeManager.EnforceBans(deadline, id, added)
+			}
 		}
 	} else if e := s.store.State(ctx, "access", id, "policy", &a); e != nil {
 		writeStoreError(w, e)
@@ -56,7 +82,11 @@ func (s *server) accessPolicy(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, e)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"policy": a, "audit": history})
+	response := map[string]any{"policy": a, "audit": history}
+	if r.Method == "PUT" {
+		response["enforcement"] = result
+	}
+	writeJSON(w, 200, response)
 }
 func (s *server) chat(w http.ResponseWriter, r *http.Request, op string) {
 	ctx, a, g := r.Context(), r.PathValue("adapter"), r.PathValue("peer")

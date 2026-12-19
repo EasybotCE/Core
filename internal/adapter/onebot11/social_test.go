@@ -59,3 +59,20 @@ func TestManagerCallbackCanReplyWithoutBlockingReader(t *testing.T) {
 		t.Fatal("reader blocked while business callback awaited reply")
 	}
 }
+
+func TestParseMessageSegmentsKeepsImageURL(t *testing.T) {
+	segments, content := parseMessageSegments([]any{
+		map[string]any{"type": "text", "data": map[string]any{"text": "看图"}},
+		map[string]any{"type": "image", "data": map[string]any{"file": "https://img.test/a.png"}},
+	}, "")
+	if len(segments) != 2 || segments[1].Type != "image" || segments[1].Data["url"] != "https://img.test/a.png" || content != "看图[图片]" {
+		t.Fatalf("unexpected segments %#v content %q", segments, content)
+	}
+}
+
+func TestParseMessageSegmentsConvertsCQImage(t *testing.T) {
+	segments, content := parseMessageSegments("看图[CQ:image,file=file.png,url=https://img.test/a.png]", "")
+	if len(segments) != 2 || segments[1].Type != "image" || segments[1].Data["url"] != "https://img.test/a.png" || content != "看图[图片]" {
+		t.Fatalf("unexpected CQ image %#v content %q", segments, content)
+	}
+}

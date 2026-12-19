@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	adaptertypes "easybot/internal/adapter/types"
 	"easybot/internal/model"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -308,9 +309,7 @@ func (m *Manager) dispatch(s *session, header PacketHeader, raw []byte) {
 			s.reply(header, map[string]any{"kick": true, "kick_message": "服务器绑定配置暂时不可用，请稍后重试。"})
 			return
 		}
-		if db, ok := m.db.(interface {
-			State(context.Context, string, string, string, any) error
-		}); ok {
+		if db, ok := m.db.(accessReader); ok {
 			var a model.Access
 			err := db.State(context.Background(), "access", s.serverID, "policy", &a)
 			reason := a.Denied(packet.Player.PlayerUUID, packet.Player.PlayerName, time.Now())
@@ -558,6 +557,10 @@ func (m *Manager) Status(serverID string) (Status, error) {
 
 // SendToChat broadcasts a line to every player on the server.
 func (m *Manager) SendToChat(serverID, text string) error {
+	return m.SendToChatSegments(serverID, text, nil)
+}
+
+func (m *Manager) SendToChatSegments(serverID, text string, segments []adaptertypes.Segment) error {
 	s := m.session(serverID)
 	if s == nil || !m.sessionAuthorized(s) {
 		return ErrServerOffline
@@ -567,6 +570,7 @@ func (m *Manager) SendToChat(serverID, text string) error {
 		CallbackID: uuid.NewString(),
 		ExecOp:     ExecSendToChat,
 		Text:       clampChatLine(text),
+		Extra:      bridgeSegments(segments),
 	})
 }
 
@@ -703,6 +707,92 @@ func (s *session) closePending() {
 func (s *session) call(ctx context.Context, packet RunCommandPacket) ([]byte, error) {
 	packet.CallbackID = uuid.NewString()
 	return s.callPacket(ctx, packet.CallbackID, packet)
+}
+
+type accessReader interface {
+	State(context.Context, string, string, string, any) error
+}
+
+type BanResult struct {
+	State        string `json:"state"`
+	Acknowledged int    `json:"acknowledged"`
+	Failed       int    `json:"failed"`
+}
+
+// EnforceBans uses a fresh roster and the same authenticated connection for
+// both requests. The Java plugin acknowledges dispatch, not player departure.
+func (m *Manager) EnforceBans(ctx context.Context, serverID string, added model.Access) BanResult {
+	s := m.session(serverID)
+	if s == nil || !m.sessionAuthorized(s) {
+		return BanResult{State: "offline"}
+	}
+	db, ok := m.db.(accessReader)
+	if !ok || ctx.Err() != nil {
+		return BanResult{State: "failed"}
+	}
+	id := uuid.NewString()
+	raw, err := s.callPacket(ctx, id, map[string]any{"op": OpPacket, "exec_op": "PLAYER_LIST", "callback_id": id})
+	var roster struct {
+		ExecOp string            `json:"exec_op"`
+		List   []json.RawMessage `json:"list"`
+		Error  bool              `json:"error"`
+	}
+	if err != nil || json.Unmarshal(raw, &roster) != nil || roster.Error || roster.ExecOp != "PLAYER_LIST" || roster.List == nil {
+		return BanResult{State: "failed"}
+	}
+	result := BanResult{State: "no_match"}
+	seen := map[string]bool{}
+	for _, item := range roster.List {
+		var p PlayerInfo
+		if json.Unmarshal(item, &p) != nil {
+			var name string
+			if err := json.Unmarshal(item, &name); err != nil {
+				result.Failed++
+				continue
+			}
+			p = PlayerInfo{PlayerName: name}
+		}
+		if strings.TrimSpace(p.PlayerName) == "" {
+			result.Failed++
+			continue
+		}
+		key := strings.ToLower(p.PlayerName)
+		if seen[key] || added.Denied(p.PlayerUUID, p.PlayerName, time.Now()) == "" {
+			continue
+		}
+		seen[key] = true
+		var latest model.Access
+		if ctx.Err() != nil || !m.sessionAuthorized(s) || db.State(ctx, "access", serverID, "policy", &latest) != nil {
+			result.Failed++
+			continue
+		}
+		// An administrator may have removed the ban during PLAYER_LIST.
+		latest.Whitelist = false
+		reason := latest.Denied(p.PlayerUUID, p.PlayerName, time.Now())
+		if reason == "" {
+			continue
+		}
+		id := uuid.NewString()
+		reply, err := s.callPacket(ctx, id, map[string]any{
+			"op": OpPacket, "exec_op": "UN_BIND_NOTIFY", "callback_id": id,
+			"player_name": p.PlayerName, "kick_message": reason,
+		})
+		var ack struct {
+			ExecOp string `json:"exec_op"`
+			Error  bool   `json:"error"`
+		}
+		if err != nil || json.Unmarshal(reply, &ack) != nil || ack.Error || ack.ExecOp != "UN_BIND_NOTIFY" {
+			result.Failed++
+			continue
+		}
+		result.Acknowledged++
+	}
+	if result.Failed > 0 {
+		result.State = "failed"
+	} else if result.Acknowledged > 0 {
+		result.State = "acknowledged"
+	}
+	return result
 }
 
 // Query only permits observational RPCs. Server identity comes from the authenticated session.

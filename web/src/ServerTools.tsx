@@ -485,6 +485,7 @@ function Records({ base, identity = false }: Props & { identity?: boolean }) {
           open
           title={title}
           width={810}
+          className="command-editor-modal"
           mask={{ closable: false }}
           confirmLoading={busy}
           onCancel={() => {
@@ -519,7 +520,7 @@ function Records({ base, identity = false }: Props & { identity?: boolean }) {
             )
           }
         >
-          <div className="stack">
+          <div className="stack command-editor-body">
             <label>
               {t('名称', 'Name')}
               <Input value={draft.name} onChange={(e) => set({ ...draft, name: e.target.value })} />

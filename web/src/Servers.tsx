@@ -10,6 +10,7 @@ import {
   id,
   Load,
   Panel,
+  PagePath,
   Status,
   useAction,
   useData,
@@ -17,6 +18,7 @@ import {
   type Servers,
   type Server,
 } from './common'
+import MinecraftText from './MinecraftText'
 import Directory from './Directory'
 import { Access } from './Policy'
 import { Bindings, Commands, Links } from './ServerTools'
@@ -182,7 +184,9 @@ export function Console({ base, online }: { base: string; online: boolean }) {
         {entries.map((e, i) => (
           <div key={i}>
             <b>› {e.command}</b>
-            <pre className={e.error ? 'failure' : ''}>{e.error || e.output || '…'}</pre>
+            <pre className={e.error ? 'failure' : ''}>
+              {e.error || <MinecraftText text={e.output || '…'} />}
+            </pre>
           </div>
         ))}
       </div>
@@ -301,7 +305,15 @@ function Workspace({ record, servers }: { record: Server; servers: Servers }) {
   )
   return (
     <>
+      <PagePath
+        items={[
+          { title: t('服务器管理', 'Manage servers'), href: '#/servers' },
+          { title: record.name, href: section === 'overview' ? undefined : '#/servers/' + id(record.id) },
+          { title: names.find(([key]) => key === section)?.[1] || section },
+        ]}
+      />
       <Panel
+        className="detail-heading"
         title={record.name}
         extra={
           <div className="row">
@@ -338,8 +350,8 @@ function Workspace({ record, servers }: { record: Server; servers: Servers }) {
             </div>
           ))}
         </div>
+        <Tabs activeKey={section} onChange={select} items={names.map(([key, label]) => ({ key, label }))} />
       </Panel>
-      <Tabs activeKey={section} onChange={select} items={names.map(([key, label]) => ({ key, label }))} />
       <div hidden={section !== 'overview'}>
         <div className="workspace-grid">
           <Console base={base} online={online} />

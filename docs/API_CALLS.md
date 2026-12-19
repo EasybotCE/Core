@@ -98,7 +98,7 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 | --- | --- |
 | `GET/PUT /servers/{serverId}/bindings/settings` | 支持部分更新。`lifetimeSeconds` 为 60–1800，默认 300。`maxAttempts` 为 1–10，默认 5。`kickMessage` 支持 `#code` 和 `#time`。`success`、`expired`、`conflict`、`limit` 为结果消息 |
 | `POST /servers/{serverId}/commands/simulate` | 草稿传 `{detail,enabled,event}`，编辑已有命令时附 `draftId` 核验当前服务器的允许列表。直接模拟已保存命令传 `{id,event}` |
-| `GET/PUT /servers/{serverId}/access` | 写入 `{whitelist,entries}`，每项为 `{identity,allow,reason,expiresAt}`，时间为 RFC3339 或 null。返回 `{policy,audit}`。Bridge 进服回调按服执行 |
+| `GET/PUT /servers/{serverId}/access` | 写入 `{whitelist,entries}`，每项为 `{identity,allow,reason,expiresAt}`，时间为 RFC3339 或 null。返回 `{policy,audit}`，PUT 另含 `enforcement`。进服检查与在线踢出都限定在该服务器 |
 | `GET /chats` | 发现的会话、所属账号、平台、连接状态、服务器 ID。身份为账号、会话类型、会话 ID 三元组 |
 | `GET /chats/{adapter}/{peer}/members` | 仅用于普通群聊，返回最新成员。频道和私聊不使用该路由 |
 | `GET/PUT /chats/{adapter}/{peer}/policy` | 读写保留策略，更新须传旧 `version`，首次创建省略。`graceHours` 为 0–8760，`exempt` 为平台成员 ID 字符串数组 |
@@ -319,9 +319,17 @@ Core 回 `platform`、`name`、`uuid` 与 ISO-8601 `time`；未找到绑定时�
 
 插件负责在游戏中广播 `text`。该包没有应用层送达确认；HTTP `sent:true` 也只代表 Core 已将帧写入 WebSocket，不代表游戏客户端确实显示了消息。
 
+当社交消息包含图片时，Core 同时发送 `extra` 段数组。数组中的文本段使用 `type:2` 和 `text`，图片段使用 `type:3`、公开可访问的 `url` 和显示用的 `summary`。这是 `easybot-mod` 的 Bridge 1.7.x 图片格式。没有图片时继续发送原有的纯文本包。
+
 ### `RUN_COMMAND`：请求执行 Minecraft 命令
 
 管理员通过 `POST /api/v1/servers/{serverId}/console` 请求执行。Core 发出 `player_name`、`command`、`enable_papi`，空 `player_name` 表示游戏控制台。Java 客户端用相同的 `callback_id` 回复 `op:5`、`exec_op:"RUN_COMMAND"`、`success` 和 `text`。回执仅反映插件处理情况，游戏内效果需单独确认。此通道没有命令白名单或独立沙箱。
+
+### 在线黑名单处理
+
+保存访问策略后，Core 仅对新生效的黑名单调用 `PLAYER_LIST`，按 UUID 或 `name:玩家名`精确匹配，复核策略后通过同一连接发送 `UN_BIND_NOTIFY`（`player_name` 和 `kick_message`）。原版 Java Bridge 对此调用 `KickPlayer`，Core 保留绑定记录。切换白名单和重复保存有效黑名单不会批量踢人。
+
+`PUT /servers/{serverId}/access` 的 `enforcement` 包含 `state`、`acknowledged`、`failed`。`state` 为 `unchanged`（没有新增禁入）、`offline`（Bridge 不在线）、`no_match`（未匹配）、`acknowledged`（插件已回执）或 `failed`（查询失败或部分请求未确认）。两个计数分别记录插件已回执数和逐人处理失败数。查询整体失败时两个计数均为零。名单写入成功后，即使实时操作失败仍返回 200。回执无法证明玩家已离服。
 
 ### 服务器快照
 

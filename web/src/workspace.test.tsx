@@ -50,22 +50,58 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
 })
-test('bindings point to the owning server and the precise binding', async () => {
+test.each(['players', 'people'] as const)(
+  'bindings in %s point to the owning server and the precise binding',
+  async (kind) => {
+    mock({
+      [kind === 'people' ? 'directory/accounts' : 'directory/players']: {
+        items: [
+          {
+            key: 'b1',
+            servers: { srvA: true },
+            online: {},
+            identity: kind === 'people' ? '123' : 'alex',
+            bindings: [
+              { id: 'b1', serverId: 'srvA', platformType: 'qq', accountId: '123', playerUuid: 'alex' },
+            ],
+          },
+        ],
+        total: 1,
+      },
+    })
+    render(<Directory kind={kind} servers={servers} />)
+    const target = await screen.findByRole('link')
+    expect(target.getAttribute('href')).toBe('#/servers/srvA/bindings?focus=b1')
+    expect(target.closest('tr')?.textContent).toContain('Alpha')
+    expect(target.textContent).toContain(kind === 'people' ? 'alex' : '123')
+    fireEvent.click(screen.getByRole('button', { name: /Details|详情/ }))
+    expect((await screen.findByRole('link', { name: /Manage|前往管理/ })).getAttribute('href')).toBe(
+      target.getAttribute('href'),
+    )
+  },
+)
+test('each binding stays aligned with its own server, even when the two lists have different order', async () => {
   mock({
-    'directory/bindings': {
+    'directory/accounts': {
+      total: 1,
       items: [
         {
-          key: 'b1',
+          key: 'qq/1',
+          identity: '1',
+          servers: { srvA: true, srvB: true },
+          online: {},
           bindings: [
-            { id: 'b1', serverId: 'srvA', platformType: 'qq', accountId: '123', playerUuid: 'alex' },
+            { id: 'b2', serverId: 'srvB', playerName: 'Steve' },
+            { id: 'b1', serverId: 'srvA', playerName: 'Alex' },
           ],
         },
       ],
-      total: 1,
     },
   })
-  render(<Directory kind="bindings" servers={servers} />)
-  expect((await screen.findByRole('link')).getAttribute('href')).toBe('#/servers/srvA/bindings?focus=b1')
+  render(<Directory kind="people" servers={servers} />)
+  expect((await screen.findByRole('link', { name: 'Steve' })).closest('tr')?.textContent).toContain('srvB')
+  expect(screen.getByRole('link', { name: 'Alex' }).closest('tr')?.textContent).toContain('Alpha')
+  expect(screen.getAllByRole('button', { name: /Details|详情/ })).toHaveLength(1)
 })
 test('changing binding policy writes only to the current server', async () => {
   const f = mock({

@@ -1,8 +1,17 @@
 import { useState } from 'react'
-import { Alert, Button, Input, Modal, Select, Switch, Tag } from 'antd'
+import { Alert, Button, Input, Modal, Select, Switch, Tag, Tooltip } from 'antd'
 import Directory from './Chats'
 import { retainedAdapterConfig } from './features/adapters/adapterConfig'
-import { PlusOutlined } from '@ant-design/icons'
+import {
+  PlusOutlined,
+  EditOutlined,
+  PlayCircleOutlined,
+  ApiOutlined,
+  StopOutlined,
+  ReloadOutlined,
+  PoweroffOutlined,
+  DeleteOutlined,
+} from '@ant-design/icons'
 import {
   api,
   Blank,
@@ -131,39 +140,56 @@ function Row({ record, reload }: { record: Server; reload: () => void }) {
     { run, busy } = useAction()
   const info: Account = JSON.parse(record.detail)
   return (
-    <Panel title={record.name} extra={<Tag>{info.adapterType}</Tag>}>
-      <Load query={runtime}>
-        {(s) => (
-          <>
-            <div className="row">
-              <Tag color={s.state === 'connected' ? 'green' : 'default'}>{s.state}</Tag>
-              {s.nickname} {s.selfId}
-              <span className="muted">
-                {t('接收', 'Received')} {s.received} / {t('发送', 'Sent')} {s.sent}
-              </span>
-            </div>
-            {s.lastError && <Alert type="warning" title={s.lastError} />}
-          </>
-        )}
-      </Load>
-      <div className="row">
-        <Button onClick={() => show(true)}>{t('编辑', 'Edit')}</Button>
+    <section className="account-row">
+      <div className="account-name">
+        <b>{record.name}</b>
+        <small>
+          {info.adapterType} · {record.enabled ? t('已启用', 'Enabled') : t('已停用', 'Disabled')}
+        </small>
+      </div>
+      <div className="account-runtime">
+        <Load query={runtime}>
+          {(s) => (
+            <>
+              <div className="row">
+                <Tag color={s.state === 'connected' ? 'green' : 'default'}>{s.state}</Tag>
+                {s.nickname} {s.selfId}
+                <span className="muted">
+                  {t('接收', 'Received')} {s.received} / {t('发送', 'Sent')} {s.sent}
+                </span>
+              </div>
+              {s.lastError && <Alert type="warning" title={s.lastError} />}
+            </>
+          )}
+        </Load>
+      </div>
+      <div className="account-actions">
+        <Tooltip title={t('编辑', 'Edit')}>
+          <Button
+            type="text"
+            aria-label={t('编辑', 'Edit')}
+            icon={<EditOutlined />}
+            onClick={() => show(true)}
+          />
+        </Tooltip>
         {[
           ['start', t('启动', 'Start')],
           ['test', t('连接测试', 'Test')],
         ].map(([action, label]) => (
-          <Button
-            key={action}
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                const data = await api(path + '/' + action, 'POST')
-                if (action === 'test') set(pretty(data))
-              }, runtime.reload)
-            }
-          >
-            {label}
-          </Button>
+          <Tooltip key={action} title={label}>
+            <Button
+              type="text"
+              icon={action === 'start' ? <PlayCircleOutlined /> : <ApiOutlined />}
+              aria-label={label}
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  const data = await api(path + '/' + action, 'POST')
+                  if (action === 'test') set(pretty(data))
+                }, runtime.reload)
+              }
+            />
+          </Tooltip>
         ))}
         {[
           ['stop', t('停止', 'Stop')],
@@ -171,6 +197,7 @@ function Row({ record, reload }: { record: Server; reload: () => void }) {
         ].map(([action, label]) => (
           <Confirm
             key={action}
+            icon={action === 'stop' ? <StopOutlined /> : <ReloadOutlined />}
             danger={false}
             label={label}
             question={label + ' ' + record.name + '?'}
@@ -182,6 +209,7 @@ function Row({ record, reload }: { record: Server; reload: () => void }) {
         ))}
         <Confirm
           danger={false}
+          icon={<PoweroffOutlined style={{ color: record.enabled ? 'var(--accent)' : undefined }} />}
           label={record.enabled ? t('停用', 'Disable') : t('启用', 'Enable')}
           question={t('更改该账号的启用状态？', 'Change this account’s enabled state?')}
           action={async () => {
@@ -191,6 +219,7 @@ function Row({ record, reload }: { record: Server; reload: () => void }) {
           }}
         />
         <Confirm
+          icon={<DeleteOutlined />}
           label={t('删除', 'Delete')}
           question={t('将删除账号及关联关系，无法恢复。', 'Permanently delete this account and its links?')}
           action={async () => {
@@ -213,7 +242,7 @@ function Row({ record, reload }: { record: Server; reload: () => void }) {
       <Modal title={t('连接测试', 'Connection test')} open={!!result} onCancel={() => set('')} footer={null}>
         <pre>{result}</pre>
       </Modal>
-    </Panel>
+    </section>
   )
 }
 export default function Adapters({ groups, servers }: { groups: boolean; servers: Servers }) {
@@ -222,12 +251,14 @@ export default function Adapters({ groups, servers }: { groups: boolean; servers
     [open, show] = useState(false)
   return (
     <>
-      <div className="between">
-        <h1>{groups ? t('群聊管理', 'Group chats') : t('机器人账号', 'Bot accounts')}</h1>
-        <Button icon={<PlusOutlined />} type="primary" onClick={() => show(true)}>
-          {t('添加账号', 'Add account')}
-        </Button>
-      </div>
+      {!(groups && location.hash.split('?')[0].split('/')[2]) && (
+        <div className="between">
+          <h1>{groups ? t('群聊管理', 'Group chats') : t('机器人账号', 'Bot accounts')}</h1>
+          <Button icon={<PlusOutlined />} type="primary" onClick={() => show(true)}>
+            {t('添加账号', 'Add account')}
+          </Button>
+        </div>
+      )}
       <Load query={accounts}>
         {(list) =>
           !list?.length ? (
@@ -237,7 +268,11 @@ export default function Adapters({ groups, servers }: { groups: boolean; servers
           ) : groups ? (
             <Directory list={list} servers={servers} />
           ) : (
-            list.map((a) => <Row record={a} reload={accounts.reload} key={a.id} />)
+            <div className="account-list">
+              {list.map((a) => (
+                <Row record={a} reload={accounts.reload} key={a.id} />
+              ))}
+            </div>
           )
         }
       </Load>

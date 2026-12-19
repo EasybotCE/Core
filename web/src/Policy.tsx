@@ -171,6 +171,7 @@ type Entry = { identity: string; allow: boolean; reason: string; expiresAt: stri
 type AccessPolicy = { whitelist: boolean; entries: Entry[] | null }
 export function Access({ base }: { base: string }) {
   const t = useText(),
+    { message } = App.useApp(),
     path = base + 'access',
     q = useData<{ policy: AccessPolicy; audit: { at: string; detail: AccessPolicy }[] }>(path)
   const [draft, set] = useState<AccessPolicy>(),
@@ -199,7 +200,7 @@ export function Access({ base }: { base: string }) {
             />
             <div className="fields">
               <Input
-                placeholder={t('UUID 或 name:玩家名', 'UUID or name:player')}
+                placeholder={t('UUID 或玩家名', 'UUID or player name')}
                 value={identity}
                 onChange={(e) => type(e.target.value)}
               />
@@ -223,12 +224,14 @@ export function Access({ base }: { base: string }) {
               <Button
                 disabled={!identity.trim()}
                 onClick={() => {
+                  const value = identity.trim().toLowerCase()
+                  const key = /^[a-z0-9_]{1,16}$/.test(value) ? 'name:' + value : value
                   set({
                     ...p,
                     entries: [
-                      ...rows.filter((r) => r.identity !== identity.trim().toLowerCase()),
+                      ...rows.filter((r) => r.identity !== key),
                       {
-                        identity: identity.trim().toLowerCase(),
+                        identity: key,
                         allow,
                         reason,
                         expiresAt: until ? new Date(until).toISOString() : null,
@@ -260,11 +263,40 @@ export function Access({ base }: { base: string }) {
               disabled={!draft}
               label={t('应用访问控制', 'Apply access rules')}
               question={t(
-                '修改将影响本服后续进服。确认应用？',
-                'Apply these rules to future joins on this server?',
+                '保存后会立即请求插件踢出新加入黑名单的在线玩家，其他规则在下次进服时检查。确认应用？',
+                'Request immediate removal of online players newly banned on this server? Other rules apply on join.',
               )}
               action={async () => {
-                await api(path, 'PUT', p)
+                const { enforcement: r } = await api<{
+                  enforcement: { state: string; acknowledged: number; failed: number }
+                }>(path, 'PUT', p)
+                if (r.state === 'offline')
+                  void message.warning(
+                    t(
+                      '名单已保存。Bridge 离线，无法检查在线玩家。',
+                      'Rules saved. Bridge offline, unable to check online players.',
+                    ),
+                  )
+                else if (r.state === 'failed')
+                  void message.warning(
+                    t(
+                      '名单已保存，在线检查或踢出请求未全部确认。已收到的回执数为 ',
+                      'Rules saved. Live check or removal incomplete. Acknowledged: ',
+                    ) + r.acknowledged,
+                    8,
+                  )
+                else if (r.state === 'acknowledged')
+                  void message.success(
+                    t(
+                      '名单已保存，插件已接收的踢出请求数为 ',
+                      'Rules saved. Removal requests acknowledged: ',
+                    ) + r.acknowledged,
+                  )
+                else if (r.state === 'no_match')
+                  void message.info(
+                    t('名单已保存，未匹配到需要踢出的在线玩家。', 'Rules saved. No matching players online.'),
+                  )
+                else void message.success(t('访问控制已保存', 'Access rules saved'))
                 set(undefined)
                 q.reload()
               }}

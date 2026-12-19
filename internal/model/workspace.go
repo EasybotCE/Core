@@ -38,6 +38,23 @@ type Access struct {
 	Entries   []AccessEntry `json:"entries"`
 }
 
+// NewBans excludes whitelist changes, previously active bans and expired entries.
+func (a Access) NewBans(previous Access, now time.Time) Access {
+	active := make(map[string]bool)
+	for _, e := range previous.Entries {
+		if !e.Allow && (e.Expires == nil || e.Expires.After(now)) {
+			active[e.Identity] = true
+		}
+	}
+	var added Access
+	for _, e := range a.Entries {
+		if !e.Allow && !active[e.Identity] && (e.Expires == nil || e.Expires.After(now)) {
+			added.Entries = append(added.Entries, e)
+		}
+	}
+	return added
+}
+
 func (a Access) Denied(uuid, name string, now time.Time) string {
 	allowed := !a.Whitelist
 	for _, e := range a.Entries {

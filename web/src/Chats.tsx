@@ -7,6 +7,7 @@ import {
   useText,
   Load,
   Panel,
+  PagePath,
   Blank,
   useData,
   useAction,
@@ -311,103 +312,127 @@ function Detail({ chat, servers }: { chat: Chat; servers: Servers }) {
     ['audit', t('操作记录', 'History')],
   ]
   return (
-    <Panel title={chat.name} extra={<a href={'#/groups?' + params}>{t('全部群聊', 'All chats')}</a>}>
-      <p>
-        {chat.account} · {chat.platform} · {chat.peerType} / {chat.peerId}
-      </p>
-      <Tabs activeKey={tab} onChange={select} items={tabs.map(([key, label]) => ({ key, label }))} />
-      {tab === 'overview' && (
-        <p>
-          {chat.online ? t('账号在线', 'Online') : t('账号离线', 'Offline')} · {t('关联服务器', 'Servers')}{' '}
-          {linked.length}
-        </p>
-      )}
-      {(tab === 'overview' || tab === 'links') && (
-        <>
-          {linked.length ? (
-            linked.map((s) => (
-              <Related
-                key={s.id}
-                server={s}
-                chat={chat}
-                relay={rules.data?.find(
-                  (r) => r.serverId === s.id && r.adapterId === chat.adapterId && r.groupId === chat.peerId,
-                )}
-              />
-            ))
-          ) : (
-            <Blank text={t('请从服务器的会话关联中添加该群', 'Link this chat from a server first')} />
-          )}
-        </>
-      )}
-      {tab === 'settings' && (
-        <div className="stack">
-          <Button onClick={() => select('cleanup')}>
-            {t('管理群员保留策略', 'Manage retention policy')}
-          </Button>
-          <p>{t('群名片同步和退群处理暂未开放', 'Group card sync and leave actions are unavailable')}</p>
+    <>
+      <PagePath
+        items={[
+          { title: t('适配器', 'Adapters') },
+          { title: t('群聊管理', 'Group chats'), href: '#/groups?' + params },
+          { title: chat.name || chat.peerId },
+          { title: tabs.find(([key]) => key === tab)?.[1] || tab },
+        ]}
+      />
+      <Panel
+        className="detail-heading"
+        title={chat.name || chat.peerId}
+        extra={
+          <Tag color={chat.online ? 'success' : 'default'}>
+            {chat.online ? t('账号在线', 'Account online') : t('账号离线', 'Account offline')}
+          </Tag>
+        }
+      >
+        <div className="facts">
+          {[
+            [t('所属账号', 'Account'), chat.account],
+            [t('平台', 'Platform'), chat.platform],
+            [chat.peerType, chat.peerId],
+            [t('关联服务器', 'Linked servers'), linked.length],
+          ].map(([k, v]) => (
+            <div key={k}>
+              <small>{k}</small>
+              <b>{v}</b>
+            </div>
+          ))}
         </div>
-      )}
-      {['members', 'cleanup', 'audit'].includes(tab) && !supported && (
-        <Alert
-          title={t(
-            '此协议或会话不支持成员管理',
-            'Membership management is unavailable on this platform or chat',
-          )}
-        />
-      )}
-      {supported && ['members', 'cleanup'].includes(tab) && (
-        <Alert
-          type="info"
-          showIcon
-          title={
-            official
-              ? t(
-                  'QQ 群成员查询需要接口白名单。移除还需机器人管理端和群主授权。',
-                  'QQ member queries require allowlist access. Removal also needs bot console and group owner approval.',
-                )
-              : t(
-                  'OneBot 11 没有统一的机器人标记。请把未识别的机器人加入豁免名单。',
-                  'OneBot 11 has no standard bot flag. Exempt any unrecognized bots manually.',
-                )
-          }
-        />
-      )}
-      {supported && tab === 'members' && (
-        <Load query={members}>
-          {(rows) =>
-            rows.map((m) => (
-              <div className="line" key={m.id}>
-                <a href={'#/people?q=' + id(m.id) + '&profile=' + id((official ? 'qqbot/' : 'qq/') + m.id)}>
-                  {m.name} · {m.id}
-                </a>
-                <Tag>{m.role}</Tag>
-                {m.joined ? date(new Date(m.joined * 1000).toISOString()) : '—'}
-              </div>
-            ))
-          }
-        </Load>
-      )}
-      {supported && tab === 'cleanup' && <Cleanup chat={chat} base={base} servers={linked} />}
-      {supported && tab === 'audit' && (
-        <Load query={audit}>
-          {(rows) =>
-            rows.length ? (
-              rows.map((v, i) => (
-                <div className="line" key={i}>
-                  {date(v.at)}{' '}
-                  {v.detail.version
-                    ? t('保存保留策略', 'Policy saved')
-                    : v.detail.id + ' · ' + v.detail.result + ' · ' + v.detail.message}
-                </div>
+        <Tabs activeKey={tab} onChange={select} items={tabs.map(([key, label]) => ({ key, label }))} />
+      </Panel>
+      <Panel>
+        {(tab === 'overview' || tab === 'links') && (
+          <>
+            {linked.length ? (
+              linked.map((s) => (
+                <Related
+                  key={s.id}
+                  server={s}
+                  chat={chat}
+                  relay={rules.data?.find(
+                    (r) => r.serverId === s.id && r.adapterId === chat.adapterId && r.groupId === chat.peerId,
+                  )}
+                />
               ))
             ) : (
-              <Blank />
-            )
-          }
-        </Load>
-      )}
-    </Panel>
+              <Blank text={t('请从服务器的会话关联中添加该群', 'Link this chat from a server first')} />
+            )}
+          </>
+        )}
+        {tab === 'settings' && (
+          <div className="stack">
+            <Button onClick={() => select('cleanup')}>
+              {t('管理群员保留策略', 'Manage retention policy')}
+            </Button>
+            <p>{t('群名片同步和退群处理暂未开放', 'Group card sync and leave actions are unavailable')}</p>
+          </div>
+        )}
+        {['members', 'cleanup', 'audit'].includes(tab) && !supported && (
+          <Alert
+            title={t(
+              '此协议或会话不支持成员管理',
+              'Membership management is unavailable on this platform or chat',
+            )}
+          />
+        )}
+        {supported && ['members', 'cleanup'].includes(tab) && (
+          <Alert
+            type="info"
+            showIcon
+            title={
+              official
+                ? t(
+                    'QQ 群成员查询需要接口白名单。移除还需机器人管理端和群主授权。',
+                    'QQ member queries require allowlist access. Removal also needs bot console and group owner approval.',
+                  )
+                : t(
+                    'OneBot 11 没有统一的机器人标记。请把未识别的机器人加入豁免名单。',
+                    'OneBot 11 has no standard bot flag. Exempt any unrecognized bots manually.',
+                  )
+            }
+          />
+        )}
+        {supported && tab === 'members' && (
+          <Load query={members}>
+            {(rows) =>
+              rows.map((m) => (
+                <div className="line" key={m.id}>
+                  <a href={'#/people?q=' + id(m.id) + '&profile=' + id((official ? 'qqbot/' : 'qq/') + m.id)}>
+                    {m.name} · {m.id}
+                  </a>
+                  <Tag>{m.role}</Tag>
+                  {m.joined ? date(new Date(m.joined * 1000).toISOString()) : '—'}
+                </div>
+              ))
+            }
+          </Load>
+        )}
+        {supported && tab === 'cleanup' && <Cleanup chat={chat} base={base} servers={linked} />}
+        {supported && tab === 'audit' && (
+          <Load query={audit}>
+            {(rows) =>
+              rows.length ? (
+                rows.map((v, i) => (
+                  <div className="line" key={i}>
+                    {date(v.at)}{' '}
+                    {v.detail.version
+                      ? t('保存保留策略', 'Policy saved')
+                      : v.detail.id + ' · ' + v.detail.result + ' · ' + v.detail.message}
+                  </div>
+                ))
+              ) : (
+                <Blank />
+              )
+            }
+          </Load>
+        )}
+      </Panel>
+    </>
   )
 }
 export default function Chats({ list, servers }: { list: Server[]; servers: Servers }) {
@@ -433,7 +458,19 @@ export default function Chats({ list, servers }: { list: Server[]; servers: Serv
       {(rows) => {
         if (key) {
           const chat = rows.find((g) => chatKey(g) === key)
-          return chat ? <Detail chat={chat} servers={servers} /> : <Blank />
+          return chat ? (
+            <Detail chat={chat} servers={servers} />
+          ) : (
+            <>
+              <PagePath
+                items={[
+                  { title: t('群聊管理', 'Group chats'), href: '#/groups' },
+                  { title: t('群聊不存在', 'Chat not found') },
+                ]}
+              />
+              <Blank />
+            </>
+          )
         }
         const shown = rows.filter(
           (g) =>

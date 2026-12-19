@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import MinecraftText from './MinecraftText'
 import { Console } from './Servers'
 import { api, bytes, Load, useData } from './common'
 
@@ -11,18 +12,37 @@ afterEach(() => {
 function respond(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
+test('Minecraft colors, styles, resets and escaped text', () => {
+  const { container } = render(
+    <MinecraftText
+      text={
+        '§a§lGreen§n§mBoth§cRed§rPlain\n§x§1§2§3§4§5§6RGB§#FF00FFHex§r<img> §z &b&lAqua https://x/?a=b&c=d'
+      }
+    />,
+  )
+  expect(screen.getByText('Green').style.color).toBe('rgb(85, 255, 85)')
+  expect(screen.getByText('Green').style.fontWeight).toBe('bold')
+  expect(screen.getByText('Both').style.textDecorationLine).toBe('underline line-through')
+  expect(screen.getByText('Red').style.fontWeight).toBe('')
+  expect(screen.getByText('Plain').style.color).toBe('')
+  expect(screen.getByText('RGB').style.color).toBe('rgb(18, 52, 86)')
+  expect(screen.getByText('Hex').style.color).toBe('rgb(255, 0, 255)')
+  expect(screen.getByText(/Aqua/).style.fontWeight).toBe('bold')
+  expect(container.querySelector('img')).toBeNull()
+  expect(container.textContent).toBe('GreenBothRedPlain\nRGBHex<img> §z Aqua https://x/?a=b&c=d')
+})
 test('offline console is read-only', () => {
   render(<Console base="servers/A/" online={false} />)
   expect(screen.getByRole('textbox').hasAttribute('disabled')).toBe(true)
 })
 test('executes a single command with a cookie, shows result and recalls history', async () => {
-  const request = vi.fn().mockResolvedValue(respond({ output: '1/20 online' }))
+  const request = vi.fn().mockResolvedValue(respond({ output: '§a1/20 online' }))
   vi.stubGlobal('fetch', request)
   render(<Console base="servers/A/" online />)
   const input = screen.getByRole('textbox') as HTMLInputElement
   fireEvent.change(input, { target: { value: ' list ' } })
   fireEvent.submit(input.form!)
-  await screen.findByText('1/20 online')
+  expect((await screen.findByText('1/20 online')).style.color).toBe('rgb(85, 255, 85)')
   expect(request).toHaveBeenCalledWith(
     '/api/v1/servers/A/console',
     expect.objectContaining({ method: 'POST', body: '{"command":"list"}', credentials: 'same-origin' }),

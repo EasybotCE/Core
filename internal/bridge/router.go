@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	adaptertypes "easybot/internal/adapter/types"
 	"encoding/json"
 	"log/slog"
 	"strings"
@@ -94,13 +95,17 @@ func (r *Router) OnMinecraftChat(serverID string, packet SyncMessagePacket) {
 // OnSocialMessage forwards a group message from OneBot 11 into the matching
 // Minecraft servers.
 func (r *Router) OnSocialMessage(adapterID, groupID, senderName, content string) {
-	r.onSocialMessage("", adapterID, groupID, senderName, content)
+	r.onSocialMessage("", adapterID, groupID, senderName, content, nil)
 }
 
 // OnSocialEvent preserves the adapter event identity so reconnect/replay of the
 // same platform event cannot duplicate deliveries to Minecraft.
 func (r *Router) OnSocialEvent(eventID, adapterID, groupID, senderName, content string) {
-	r.onSocialMessage(eventID, adapterID, groupID, senderName, content)
+	r.onSocialMessage(eventID, adapterID, groupID, senderName, content, nil)
+}
+
+func (r *Router) OnSocialEventSegments(eventID, adapterID, groupID, senderName, content string, segments []adaptertypes.Segment) {
+	r.onSocialMessage(eventID, adapterID, groupID, senderName, content, segments)
 }
 
 func filteredChat(content string) bool {
@@ -108,7 +113,7 @@ func filteredChat(content string) bool {
 	return content == "" || strings.HasPrefix(content, "/") || len(fields) >= 2 && (strings.EqualFold(fields[0], "bind") || fields[0] == "绑定")
 }
 
-func (r *Router) onSocialMessage(eventID, adapterID, groupID, senderName, content string) {
+func (r *Router) onSocialMessage(eventID, adapterID, groupID, senderName, content string, segments []adaptertypes.Segment) {
 	content = strings.TrimSpace(content)
 	if filteredChat(content) || (eventID != "" && !r.firstEvent(adapterID, eventID)) {
 		return
@@ -120,16 +125,33 @@ func (r *Router) onSocialMessage(eventID, adapterID, groupID, senderName, conten
 		text := render(route.SocialFmt, defaultSocial, map[string]string{
 			"group":   groupID,
 			"sender":  senderName,
-			"content": content,
+			"content": segmentText(segments, content),
 		})
 		r.markEcho(route.ServerID, text)
-		err := r.bridge.SendToChat(route.ServerID, text)
+		payload := segments
+		if len(payload) > 0 {
+			payload = append([]adaptertypes.Segment{{Type: "text", Data: map[string]string{"text": text}}}, payload...)
+		}
+		err := r.bridge.SendToChatSegments(route.ServerID, text, payload)
 		r.report(route.ID, DirectionChatToMC, err)
 		if err != nil {
 			r.logger.Warn("forward social message to minecraft failed",
 				"server_id", route.ServerID, "adapter_id", adapterID, "error", err)
 		}
 	}
+}
+
+func segmentText(segments []adaptertypes.Segment, fallback string) string {
+	if len(segments) == 0 {
+		return fallback
+	}
+	var text strings.Builder
+	for _, segment := range segments {
+		if segment.Type == "text" {
+			text.WriteString(segment.Data["text"])
+		}
+	}
+	return text.String()
 }
 
 // routes loads enabled sync rules. Configuration errors are skipped instead of

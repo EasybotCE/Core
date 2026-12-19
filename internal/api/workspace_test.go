@@ -53,6 +53,13 @@ func TestWorkspaceThreeServers(t *testing.T) {
 		}
 	}
 	servers := []string{save("servers"), save("servers"), save("servers")}
+	path := "servers/" + servers[0] + "/access"
+	ban := model.Access{Entries: []model.AccessEntry{{Identity: "name:Steve"}}}
+	for _, state := range []string{"offline", "unchanged"} {
+		if raw := call("PUT", path, ban, 200); !strings.Contains(raw, `"state":"`+state+`"`) || !strings.Contains(raw, `"identity":"name:steve"`) {
+			t.Fatal(raw)
+		}
+	}
 	for i, sid := range servers {
 		base := "servers/" + sid + "/"
 		call("PUT", base+"bindings/settings", map[string]any{"maxPlayersPerAccount": i + 1, "requireBinding": i == 0, "maxAttempts": i + 1, "lifetimeSeconds": 120 + i*60, "kickMessage": "#code"}, 200)

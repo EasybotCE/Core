@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Input, Select, Tag, Pagination, Drawer, Button } from 'antd'
-import { useText, Panel, useData, Load, Blank, date, id, type Server, type Servers } from './common'
+import { useText, useData, Load, Blank, date, id, type Server, type Servers } from './common'
 type Profile = {
   key: string
   name: string
@@ -12,6 +12,8 @@ type Profile = {
     id: string
     serverId: string
     playerUuid: string
+    playerName?: string
+    displayName?: string
     platformType: string
     accountId: string
     boundAt: string
@@ -27,12 +29,29 @@ type Profile = {
   }[]
   history?: { action: string; serverId: string; occurredAt: string; detail: string }[]
 }
+type Binding = NonNullable<Profile['bindings']>[number]
+
+function profileRows(p: Profile) {
+  const rows: { serverId: string; binding?: Binding }[] = []
+  const grouped = new Map<string, Binding[]>(Object.keys(p.servers).map((s) => [s, []]))
+  for (const b of p.bindings || []) {
+    const list = grouped.get(b.serverId) || []
+    list.push(b)
+    grouped.set(b.serverId, list)
+  }
+  for (const [serverId, bindings] of grouped) {
+    if (!bindings.length) rows.push({ serverId })
+    else for (const binding of bindings) rows.push({ serverId, binding })
+  }
+  if (!rows.length) rows.push({ serverId: '' })
+  return rows
+}
 export default function Directory({
   kind,
   servers,
   server,
 }: {
-  kind: string
+  kind: 'players' | 'people'
   servers: Servers
   server?: Server
 }) {
@@ -60,31 +79,40 @@ export default function Directory({
     redraw((v) => v + 1)
   }
   const profile = query.data?.items.find((p) => p.key === selected)
-  const title = players
-    ? t('玩家档案', 'Players')
-    : people
-      ? t('社交账号', 'Social accounts')
-      : t('绑定关系', 'Bindings')
+  const title = players ? t('玩家档案', 'Player profiles') : t('社交账号', 'Social accounts')
   const label = (sid: string) => servers.data?.find((s) => s.id === sid)?.name || sid
   const options = (yes: string, no: string) => [
     { value: 'true', label: yes },
     { value: 'false', label: no },
   ]
-  const bindings = (p: Profile) =>
-    p.bindings?.map((b) => (
-      <div className="line" key={b.id}>
-        <div>
-          <b>{label(b.serverId)}</b>
-          <p>
-            {b.platformType} · {b.accountId} ↔ {b.playerUuid}
-          </p>
-          <small>{date(b.boundAt)}</small>
-        </div>
-        <a href={'#/servers/' + id(b.serverId) + '/bindings?focus=' + id(b.id)}>{t('前往管理', 'Manage')}</a>
+  const identity = (p: Profile) => (
+    <div className="profile-identity">
+      <div className="row">
+        <b>{p.name || p.identity.replace(/^name:/, '')}</b>
+        {p.platform && <Tag>{p.platform}</Tag>}
+        {p.key.startsWith('unknown/') && <Tag color="warning">{t('待核实', 'Unverified')}</Tag>}
       </div>
-    ))
+      {p.identity !== p.name && <small>{p.identity}</small>}
+    </div>
+  )
+  const status = (p: Profile, s: string) =>
+    p.online[s] === undefined
+      ? t('未上报', 'Unknown')
+      : p.online[s]
+        ? t('在线', 'Online')
+        : t('离线', 'Offline')
+  const bindingLink = (b: Binding) => '#/servers/' + id(b.serverId) + '/bindings?focus=' + id(b.id)
+  const target = (b: Binding) =>
+    players
+      ? [b.platformType, b.displayName, b.accountId].filter(Boolean).join(' · ')
+      : b.playerName || b.playerUuid.replace(/^name:/, '')
+  const unbound = <span className="muted">{t('未绑定', 'Unbound')}</span>
   return (
-    <Panel title={title} extra={<Button onClick={query.reload}>{t('刷新', 'Refresh')}</Button>}>
+    <>
+      <div className="between">
+        <h2>{title}</h2>
+        <Button onClick={query.reload}>{t('刷新', 'Refresh')}</Button>
+      </div>
       <div className="fields">
         <Input
           allowClear
@@ -110,47 +138,77 @@ export default function Directory({
             onChange={(v) => update('online', v)}
           />
         )}
-        {(players || people) && (
-          <Select
-            allowClear
-            placeholder={t('绑定状态', 'Binding')}
-            options={options(t('已绑定', 'Bound'), t('未绑定', 'Unbound'))}
-            value={params.get('bound') || undefined}
-            onChange={(v) => update('bound', v)}
-          />
-        )}
+
+        <Select
+          allowClear
+          placeholder={t('绑定状态', 'Binding')}
+          options={options(t('已绑定', 'Bound'), t('未绑定', 'Unbound'))}
+          value={params.get('bound') || undefined}
+          onChange={(v) => update('bound', v)}
+        />
       </div>
       <Load query={query}>
         {(v) => (
           <>
             {!v.items.length && <Blank />}
-            {v.items.map((p) =>
-              kind === 'bindings' ? (
-                <div key={p.key}>{bindings(p)}</div>
-              ) : (
-                <div className="line" key={p.key}>
-                  <div>
-                    <b>{p.name || p.identity}</b> {p.platform && <Tag>{p.platform}</Tag>}
-                    {p.key.startsWith('unknown/') && <Tag color="warning">{t('待核实', 'Unverified')}</Tag>}
-                    <p>
-                      {p.identity} · {t('绑定', 'Bindings')} {p.bindings?.length || 0}
-                    </p>
-                    {Object.keys(p.servers).map((s) => (
-                      <Tag key={s} color={p.online[s] ? 'success' : undefined}>
-                        {label(s)}{' '}
-                        {players
-                          ? p.online[s] === undefined
-                            ? t('未上报', 'Unknown')
-                            : p.online[s]
-                              ? t('在线', 'Online')
-                              : t('离线', 'Offline')
-                          : ''}
-                      </Tag>
-                    ))}
-                  </div>
-                  <Button onClick={() => update('profile', p.key)}>{t('详情', 'Details')}</Button>
-                </div>
-              ),
+            {!!v.items.length && (
+              <div className="directory-scroll">
+                <table className="directory-table" aria-label={title}>
+                  <thead>
+                    <tr>
+                      <th>
+                        {players ? t('玩家 / UUID', 'Player / UUID') : t('账号 / 平台', 'Account / Platform')}
+                      </th>
+                      <th>{t('关联服务器', 'Servers')}</th>
+                      <th>
+                        {t('绑定关系', 'Bindings')} ·{' '}
+                        {players ? t('社交账号', 'Account') : t('玩家', 'Player')}
+                      </th>
+                      <th>{t('绑定时间', 'Bound at')}</th>
+                      <th>{t('操作', 'Actions')}</th>
+                    </tr>
+                  </thead>
+                  {v.items.map((p) => {
+                    const rows = profileRows(p)
+                    return (
+                      <tbody key={p.key}>
+                        {rows.map(({ serverId: s, binding: b }, i) => (
+                          <tr key={b?.id || s}>
+                            {i === 0 && <td rowSpan={rows.length}>{identity(p)}</td>}
+                            <td>
+                              <div className="profile-server">
+                                {s ? label(s) : '—'}
+                                {players && s && (
+                                  <small className={p.online[s] ? 'is-online' : ''}>{status(p, s)}</small>
+                                )}
+                              </div>
+                            </td>
+                            <td>
+                              {b ? (
+                                <a className="binding-field" href={bindingLink(b)}>
+                                  {target(b)}
+                                </a>
+                              ) : (
+                                unbound
+                              )}
+                            </td>
+                            <td>
+                              <small>{date(b?.boundAt)}</small>
+                            </td>
+                            {i === 0 && (
+                              <td rowSpan={rows.length} className="profile-actions">
+                                <Button type="link" onClick={() => update('profile', p.key)}>
+                                  {t('详情', 'Details')}
+                                </Button>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    )
+                  })}
+                </table>
+              </div>
             )}
             <Pagination
               hideOnSinglePage
@@ -164,41 +222,91 @@ export default function Directory({
         )}
       </Load>
       {profile && (
-        <Drawer open size={540} onClose={() => update('profile')} title={profile.name || profile.identity}>
-          <div className="stack">
-            <b>{profile.identity}</b>
-            <h3>{t('访问与关联', 'Activity')}</h3>
-            {profile.visits?.map((v, i) => (
-              <div key={i} className="line">
-                {v.serverId ? (
-                  <a href={'#/servers/' + id(v.serverId) + '/players?q=' + id(profile.identity)}>
-                    {label(v.serverId)} · {v.name} · {v.joined ? t('进入', 'Joined') : t('离开', 'Left')}
-                  </a>
-                ) : v.peerType === 'private' ? (
-                  v.peerId
-                ) : (
-                  <a href={'#/groups/' + [v.adapterId, v.peerType, v.peerId].map(id).join('/')}>{v.peerId}</a>
-                )}
-                <small>{date(v.seen)}</small>
-              </div>
-            ))}
-            {players &&
-              Object.keys(profile.servers).map((s) => (
-                <a key={s} href={'#/servers/' + id(s) + '/lists?player=' + id(profile.identity)}>
-                  {label(s)} · {t('访问控制', 'Access rules')}
-                </a>
-              ))}
-            <h3>{t('绑定关系', 'Bindings')}</h3>
-            {bindings(profile)}
-            <h3>{t('操作历史', 'History')}</h3>
-            {profile.history?.map((h, i) => (
-              <p key={i}>
-                {date(h.occurredAt)} · {label(h.serverId)} · {h.action} {h.detail}
-              </p>
-            ))}
+        <Drawer
+          open
+          size={580}
+          onClose={() => update('profile')}
+          title={players ? t('玩家详情', 'Player details') : t('账号详情', 'Account details')}
+        >
+          <div className="profile-detail">
+            {identity(profile)}
+            <section>
+              <h3>
+                {t('绑定关系', 'Bindings')} <small>{profile.bindings?.length || 0}</small>
+              </h3>
+              {profile.bindings?.length
+                ? profile.bindings.map((b) => (
+                    <div className="binding-field" key={b.id}>
+                      <span>{label(b.serverId)}</span>
+                      <div>
+                        {target(b)}
+                        <small>
+                          {!players && b.playerName ? b.playerUuid + ' · ' : ''}
+                          {date(b.boundAt)}
+                        </small>
+                      </div>
+                      <a href={bindingLink(b)}>{t('前往管理', 'Manage')}</a>
+                    </div>
+                  ))
+                : unbound}
+            </section>
+            {players && (
+              <section>
+                <h3>{t('服务器访问', 'Server access')}</h3>
+                {Object.keys(profile.servers).map((s) => (
+                  <div key={s} className="line">
+                    <span>
+                      {label(s)} · {status(profile, s)}
+                    </span>
+                    <a href={'#/servers/' + id(s) + '/lists?player=' + id(profile.identity)}>
+                      {t('访问控制', 'Access rules')}
+                    </a>
+                  </div>
+                ))}
+              </section>
+            )}
+            <section>
+              <h3>{t('最近活动', 'Latest activity')}</h3>
+              {profile.visits?.length ? (
+                profile.visits.map((v, i) => (
+                  <div key={i} className="line">
+                    {v.serverId ? (
+                      <a href={'#/servers/' + id(v.serverId) + '/players?q=' + id(profile.identity)}>
+                        {label(v.serverId)} · {v.name}
+                      </a>
+                    ) : v.peerType === 'private' ? (
+                      v.peerId
+                    ) : (
+                      <a href={'#/groups/' + [v.adapterId, v.peerType, v.peerId].map(id).join('/')}>
+                        {v.peerType} · {v.peerId}
+                      </a>
+                    )}
+                    <small>{date(v.seen)}</small>
+                  </div>
+                ))
+              ) : (
+                <p>{t('暂无活动', 'No activity')}</p>
+              )}
+            </section>
+            <section>
+              <h3>{t('操作历史', 'History')}</h3>
+              {profile.history?.length ? (
+                profile.history.map((h, i) => (
+                  <div className="line" key={i}>
+                    <div>
+                      {label(h.serverId)} · {h.action}
+                      {h.detail && <p>{h.detail}</p>}
+                    </div>
+                    <small>{date(h.occurredAt)}</small>
+                  </div>
+                ))
+              ) : (
+                <p>{t('暂无操作记录', 'No history')}</p>
+              )}
+            </section>
           </div>
         </Drawer>
       )}
-    </Panel>
+    </>
   )
 }

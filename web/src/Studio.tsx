@@ -265,7 +265,7 @@ export function Studio({
       result(response)
     })
   return (
-    <>
+    <div className="studio-editor">
       {copy && (
         <Select
           placeholder={t('复制到其他服务器…', 'Copy to another server…')}
@@ -303,6 +303,8 @@ export function Studio({
           }
         />
       )}
+      <section className="studio-section">
+        <div className="studio-section-title">{t('权限与触发器', 'Permissions and triggers')}</div>
       <div className="fields">
         <label>
           {t('前缀', 'Prefix')}
@@ -352,6 +354,9 @@ export function Studio({
           {t('必须绑定', 'Require binding')}
         </label>
       </div>
+      </section>
+      <section className="studio-section">
+        <div className="studio-section-title">{t('作用范围', 'Scope')}</div>
       <label>
         {t('作用范围 · 留空允许全部已授权会话', 'Scope · Empty allows all authorized chats')}
         <Select
@@ -362,6 +367,7 @@ export function Studio({
           onChange={(vs) => save({ conversations: vs.map((v) => JSON.parse(v)) })}
         />
       </label>
+      </section>
       <details>
         <summary>{t('账号、会话与用户限制', 'Account, chat and user filters')}</summary>
         <div className="fields">
@@ -386,6 +392,7 @@ export function Studio({
           ))}
         </div>
       </details>
+      <div className="studio-section-title">{t('参数与限制', 'Parameters and limits')}</div>
       <div className="fields">
         {(['minArgs', 'maxArgs', 'userCooldown', 'peerCooldown', 'perMinute'] as const).map((key, i) => (
           <label key={key}>
@@ -400,6 +407,8 @@ export function Studio({
           </label>
         ))}
       </div>
+      <section className="studio-section">
+      <div className="studio-section-title">{t('回复与图片', 'Replies and images')}</div>
       <Select
         value={action.type}
         options={[
@@ -466,6 +475,7 @@ export function Studio({
           </p>
         </>
       )}
+      </section>
       <details>
         <summary>{t('草稿模拟与冲突诊断', 'Simulate draft and diagnose conflicts')}</summary>
         <div className="stack">
@@ -545,6 +555,6 @@ export function Studio({
             ))}
         </div>
       </details>
-    </>
+    </div>
   )
 }

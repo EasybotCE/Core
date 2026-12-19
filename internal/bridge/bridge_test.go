@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	adaptertypes "easybot/internal/adapter/types"
 	"easybot/internal/model"
 	"easybot/internal/store"
 
@@ -174,6 +175,53 @@ func TestPluginHandshakeAndChatForwardingToSocial(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("minecraft chat was never forwarded to the social adapter")
+}
+
+func TestSendToChatImageUsesModSegmentFormat(t *testing.T) {
+	_, manager, _, _, serverID, _ := newTestStack(t)
+	conn := dialPlugin(t, manager, testToken)
+	defer conn.Close()
+	err := manager.SendToChatSegments(serverID, "[群] Alice:", []adaptertypes.Segment{
+		{Type: "text", Data: map[string]string{"text": "[群] Alice:"}},
+		{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packet map[string]any
+	if err := conn.ReadJSON(&packet); err != nil {
+		t.Fatal(err)
+	}
+	extra, ok := packet["extra"].([]any)
+	if !ok || len(extra) != 2 {
+		t.Fatalf("unexpected extra %#v", packet["extra"])
+	}
+	image, ok := extra[1].(map[string]any)
+	if !ok || image["type"] != float64(3) || image["url"] != "https://img.test/a.png" || image["summary"] != "[图片]" {
+		t.Fatalf("unexpected image segment %#v", image)
+	}
+}
+
+func TestSocialImageRouteAddsFormattedTextAndImageSegment(t *testing.T) {
+	_, manager, router, _, _, _ := newTestStack(t)
+	conn := dialPlugin(t, manager, testToken)
+	defer conn.Close()
+	router.OnSocialEventSegments("image-event", adapterOf(t, manager), "999", "Alice", "看图", []adaptertypes.Segment{
+		{Type: "text", Data: map[string]string{"text": "看图"}},
+		{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}},
+	})
+	var packet map[string]any
+	if err := conn.ReadJSON(&packet); err != nil {
+		t.Fatal(err)
+	}
+	extra, ok := packet["extra"].([]any)
+	if !ok || len(extra) != 3 {
+		t.Fatalf("unexpected image route payload %#v", packet)
+	}
+	first := extra[0].(map[string]any)
+	if first["type"] != float64(2) || first["text"] != "[999] Alice: 看图" {
+		t.Fatalf("formatted text was not preserved %#v", first)
+	}
 }
 
 func TestMinecraftCommandsAreNotForwardedToSocial(t *testing.T) {

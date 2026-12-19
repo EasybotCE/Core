@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"easybot/internal/adapter/onebot11"
+	adaptertypes "easybot/internal/adapter/types"
 	"easybot/internal/bridge"
 	"easybot/internal/model"
 	"easybot/internal/plugin"
@@ -43,6 +44,10 @@ type MessageSender interface {
 type Router interface {
 	OnSocialEvent(eventID, adapterID, groupID, senderName, content string)
 	OnMinecraftChat(string, bridge.SyncMessagePacket)
+}
+
+type SegmentRouter interface {
+	OnSocialEventSegments(eventID, adapterID, groupID, senderName, content string, segments []adaptertypes.Segment)
 }
 
 // Service connects runtime callbacks to existing application use cases.
@@ -125,7 +130,7 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 	if h.socialConsumer != nil {
 		h.socialConsumer(event)
 	}
-	h.adapterLogger.Info("适配器事件", "event", event.Type, "adapter", id)
+	h.adapterLogger.Debug("适配器事件", "event", event.Type, "adapter", id)
 	if event.Type != "message" || event.MessageType != "group" {
 		return nil
 	}
@@ -137,7 +142,15 @@ func (h *Service) ProcessSocialEvent(id string, event onebot11.Event) error {
 		if event.OriginalContent != "" {
 			content = event.OriginalContent
 		}
-		h.router.OnSocialEvent(event.ID, id, event.PeerID, event.SenderName, content)
+		if segmented, ok := h.router.(SegmentRouter); ok {
+			segments := event.Segments
+			if content != event.Content && len(segments) > 0 {
+				segments = []adaptertypes.Segment{{Type: "text", Data: map[string]string{"text": content}}}
+			}
+			segmented.OnSocialEventSegments(event.ID, id, event.PeerID, event.SenderName, content, segments)
+		} else {
+			h.router.OnSocialEvent(event.ID, id, event.PeerID, event.SenderName, content)
+		}
 	}
 	return nil
 }

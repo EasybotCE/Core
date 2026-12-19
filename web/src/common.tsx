@@ -1,5 +1,6 @@
 import { Component, useEffect, useState, useCallback, useRef, type ReactNode } from 'react'
-import { App, Button, Alert, Spin, Empty, Modal, Tag } from 'antd'
+import { App, Button, Alert, Spin, Empty, Modal, Tag, Breadcrumb, Tooltip } from 'antd'
+import { ArrowLeftOutlined } from '@ant-design/icons'
 import i18n from 'i18next'
 import { initReactI18next, useTranslation } from 'react-i18next'
 
@@ -203,13 +204,42 @@ export function Panel({
     </section>
   )
 }
+type Crumb = { title: string; href?: string }
+export function PagePath({ items }: { items: Crumb[] }) {
+  const t = useText()
+  const trail: Crumb[] = [
+    { title: t('仪表盘', 'Dashboard'), href: items.length ? '#/dashboard' : undefined },
+    ...items,
+  ]
+  const parent = trail
+    .slice(0, -1)
+    .reverse()
+    .find((item) => item.href)
+  return (
+    <div className="page-path">
+      {parent && (
+        <Button
+          type="text"
+          size="small"
+          aria-label={t('返回', 'Back to ') + parent.title}
+          href={parent.href}
+          icon={<ArrowLeftOutlined />}
+        />
+      )}
+      <Breadcrumb items={trail} />
+    </div>
+  )
+}
+
 export function Confirm({
+  icon,
   label,
   question,
   action,
   danger = true,
   disabled = false,
 }: {
+  icon?: ReactNode
   label: string
   question: string
   action: () => Promise<unknown>
@@ -220,9 +250,22 @@ export function Confirm({
   const { run, busy } = useAction()
   return (
     <>
-      <Button disabled={disabled} danger={danger} onClick={() => set(true)}>
-        {label}
-      </Button>
+      {icon ? (
+        <Tooltip title={label}>
+          <Button
+            type="text"
+            aria-label={label}
+            icon={icon}
+            disabled={disabled}
+            danger={danger}
+            onClick={() => set(true)}
+          />
+        </Tooltip>
+      ) : (
+        <Button disabled={disabled} danger={danger} onClick={() => set(true)}>
+          {label}
+        </Button>
+      )}
       <Modal
         open={open}
         title={label}
