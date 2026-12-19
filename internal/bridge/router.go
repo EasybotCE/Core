@@ -128,17 +128,79 @@ func (r *Router) onSocialMessage(eventID, adapterID, groupID, senderName, conten
 			"content": segmentText(segments, content),
 		})
 		r.markEcho(route.ServerID, text)
-		payload := segments
-		if len(payload) > 0 {
-			payload = append([]adaptertypes.Segment{{Type: "text", Data: map[string]string{"text": text}}}, payload...)
+		payload := formattedSegments(segments, content, text)
+		var err error
+		if len(payload) == 0 {
+			err = r.bridge.SendToChat(route.ServerID, text)
+		} else {
+			err = r.bridge.SendToChatSegments(route.ServerID, text, payload)
 		}
-		err := r.bridge.SendToChatSegments(route.ServerID, text, payload)
 		r.report(route.ID, DirectionChatToMC, err)
 		if err != nil {
 			r.logger.Warn("forward social message to minecraft failed",
 				"server_id", route.ServerID, "adapter_id", adapterID, "error", err)
 		}
 	}
+}
+
+// formattedSegments preserves non-text segment ordering while applying the
+// route's surrounding format exactly once to the message text.
+func formattedSegments(segments []adaptertypes.Segment, content, formatted string) []adaptertypes.Segment {
+	if len(segments) == 0 {
+		return nil
+	}
+	hasNonText := false
+	firstText, lastText := -1, -1
+	for i, segment := range segments {
+		if segment.Type == "text" {
+			if firstText < 0 {
+				firstText = i
+			}
+			lastText = i
+		} else {
+			hasNonText = true
+		}
+	}
+	if !hasNonText {
+		return nil
+	}
+	if firstText < 0 {
+		return append([]adaptertypes.Segment{{Type: "text", Data: map[string]string{"text": formatted}}}, segments...)
+	}
+	prefix, suffix := formatted, ""
+	if content != "" {
+		if at := strings.Index(formatted, content); at >= 0 && strings.Index(formatted[at+len(content):], content) < 0 {
+			prefix = formatted[:at]
+			suffix = formatted[at+len(content):]
+		} else {
+			prefix, suffix = formatted, ""
+			content = ""
+		}
+	}
+	result := make([]adaptertypes.Segment, len(segments))
+	for i, segment := range segments {
+		data := make(map[string]string, len(segment.Data))
+		for key, value := range segment.Data {
+			data[key] = value
+		}
+		if segment.Type == "text" {
+			if content == "" {
+				data["text"] = ""
+				if i == firstText {
+					data["text"] = formatted
+				}
+			} else {
+				if i == firstText {
+					data["text"] = prefix + data["text"]
+				}
+				if i == lastText {
+					data["text"] += suffix
+				}
+			}
+		}
+		result[i] = adaptertypes.Segment{Type: segment.Type, Data: data}
+	}
+	return result
 }
 
 func segmentText(segments []adaptertypes.Segment, fallback string) string {

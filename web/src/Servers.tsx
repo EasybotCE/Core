@@ -135,6 +135,7 @@ export function Console({ base, online }: { base: string; online: boolean }) {
     [busy, pending] = useState(false)
   const [entries, update] = useState<{ command: string; output?: string; error?: string }[]>([])
   const [pos, seek] = useState(0)
+  const draft = useRef('')
   const history = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const el = history.current
@@ -144,6 +145,7 @@ export function Console({ base, online }: { base: string; online: boolean }) {
     const command = value.trim()
     if (!command || busy || !online) return
     const lines = [...entries.slice(-99), { command }]
+    draft.current = ''
     set('')
     pending(true)
     seek(0)
@@ -206,15 +208,19 @@ export function Console({ base, online }: { base: string; online: boolean }) {
           value={value}
           placeholder={t('输入服务器指令', 'Enter a server command')}
           onChange={(e) => {
+            draft.current = e.target.value
             set(e.target.value)
             seek(0)
           }}
           onKeyDown={(e) => {
             if (!['ArrowUp', 'ArrowDown'].includes(e.key) || e.nativeEvent.isComposing) return
+            if (entries.length === 0) return
             e.preventDefault()
             const next = Math.max(0, Math.min(entries.length, pos + (e.key === 'ArrowUp' ? 1 : -1)))
+            if (pos === 0 && next > 0) draft.current = value
             seek(next)
-            set(entries[entries.length - next]?.command || '')
+            const nextValue = next === 0 ? draft.current : entries[entries.length - next]?.command || ''
+            set(nextValue)
           }}
         />
         <Button

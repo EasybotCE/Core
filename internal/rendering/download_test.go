@@ -60,6 +60,84 @@ func TestDownloadAcrossRestarts(t *testing.T) {
 	}
 }
 
+func TestDownloadRepairsMissingExecutableAndReplacesInstallationSafely(t *testing.T) {
+	dir := t.TempDir()
+	d := NewDownload(t.Context(), dir, nil)
+	defer d.Close()
+	d.build = release{"test", 0, ""}
+	final := filepath.Join(dir, chromeVersion)
+	oldExecutable := d.build.executable(final)
+	if err := os.MkdirAll(filepath.Dir(oldExecutable), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldExecutable, []byte("old"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	d.status.State = "ready"
+	d.status.Bytes = 10
+	if got := d.Status(); got.State != "ready" {
+		t.Fatalf("healthy install lost ready state: %#v", got)
+	}
+	if err := os.Remove(oldExecutable); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Status(); got.State != "idle" || got.Bytes != 0 {
+		t.Fatalf("missing executable remained ready: %#v", got)
+	}
+
+	var archive bytes.Buffer
+	z := zip.NewWriter(&archive)
+	entry, err := z.Create("chrome-headless-shell-test/chrome-headless-shell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write([]byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := archive.Bytes()
+	d.build.size = int64(len(data))
+	d.build.hash = fmt.Sprintf("%x", sha256.Sum256(data))
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(data) }))
+	defer mirror.Close()
+	d.url = mirror.URL
+	d.probe = func(_ context.Context, path string) error {
+		_, err := os.Stat(path)
+		return err
+	}
+	if err := d.Start(); err != nil {
+		t.Fatalf("missing executable should allow reinstall: %v", err)
+	}
+	if got := awaitDownload(t, d); got.State != "ready" {
+		t.Fatalf("reinstall failed: %#v", got)
+	}
+	if content, err := os.ReadFile(d.build.executable(final)); err != nil || string(content) != "new" {
+		t.Fatalf("new executable not published: %q, %v", content, err)
+	}
+}
+
+func TestPublishFailureRestoresPreviousInstallation(t *testing.T) {
+	dir := t.TempDir()
+	d := NewDownload(t.Context(), dir, nil)
+	defer d.Close()
+	final := filepath.Join(dir, chromeVersion)
+	if err := os.MkdirAll(final, 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(final, "old")
+	if err := os.WriteFile(old, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.publish(filepath.Join(dir, "missing-stage"), final, t.Context()); err == nil {
+		t.Fatal("publish unexpectedly succeeded")
+	}
+	if content, err := os.ReadFile(old); err != nil || string(content) != "keep" {
+		t.Fatalf("previous installation was not restored: %q, %v", content, err)
+	}
+}
+
 func TestDownloadResume(t *testing.T) {
 	var buff bytes.Buffer
 	z := zip.NewWriter(&buff)

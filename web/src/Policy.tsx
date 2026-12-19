@@ -65,6 +65,7 @@ export function BindingForm({ path }: { path: string }) {
               <label>
                 {t('进服要求', 'Joining')}
                 <Select
+                  disabled={busy}
                   value={p.requireBinding ? 'yes' : 'no'}
                   options={[
                     { value: 'yes', label: t('必须绑定', 'Binding required') },
@@ -76,6 +77,7 @@ export function BindingForm({ path }: { path: string }) {
               <label>
                 {t('每个账号最多绑定玩家数', 'Players per account')}
                 <InputNumber
+                  disabled={busy}
                   min={1}
                   max={32}
                   precision={0}
@@ -86,6 +88,7 @@ export function BindingForm({ path }: { path: string }) {
               <label>
                 {t('有效期（分钟）', 'Lifetime (minutes)')}
                 <InputNumber
+                  disabled={busy}
                   min={1}
                   max={30}
                   precision={0}
@@ -96,6 +99,7 @@ export function BindingForm({ path }: { path: string }) {
               <label>
                 {t('最大验证次数', 'Attempts')}
                 <InputNumber
+                  disabled={busy}
                   min={1}
                   max={10}
                   precision={0}
@@ -111,6 +115,7 @@ export function BindingForm({ path }: { path: string }) {
                   <label>
                     {label}
                     <Input
+                      disabled={busy}
                       maxLength={500}
                       placeholder={placeholder || t('留空使用默认提示', 'Use default message')}
                       value={p[key]}
@@ -121,6 +126,7 @@ export function BindingForm({ path }: { path: string }) {
                     <div className="row">
                       {['#code', '#time'].map((v) => (
                         <Button
+                          disabled={busy}
                           size="small"
                           key={v}
                           onClick={() => update({ kickMessage: p.kickMessage + v })}
@@ -158,8 +164,8 @@ export function BindingForm({ path }: { path: string }) {
               >
                 {t('保存', 'Save')}
               </Button>
-              <Button onClick={() => set(defaults)}>{t('恢复默认值', 'Defaults')}</Button>
-              {draft && <Button onClick={() => set(undefined)}>{t('撤销修改', 'Discard changes')}</Button>}
+              <Button disabled={busy} onClick={() => set(defaults)}>{t('恢复默认值', 'Defaults')}</Button>
+              {draft && <Button disabled={busy} onClick={() => set(undefined)}>{t('撤销修改', 'Discard changes')}</Button>}
             </div>
           </div>
         )}

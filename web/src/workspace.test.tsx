@@ -126,6 +126,64 @@ test('changing binding policy writes only to the current server', async () => {
     ),
   )
 })
+test('binding policy controls stay disabled while save is pending', async () => {
+  let finish!: (response: Response) => void
+  const fetcher = vi.fn((_url: string, init?: RequestInit) => {
+    if (init?.method === 'PUT') {
+      return new Promise<Response>((resolve) => {
+        finish = resolve
+      })
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({ requireBinding: false, maxPlayersPerAccount: 2, lifetimeSeconds: 300, maxAttempts: 5 }),
+        { headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+  })
+  vi.stubGlobal('fetch', fetcher)
+  render(
+    <App>
+      <BindingForm path="servers/srvA/bindings/settings" />
+    </App>,
+  )
+  fireEvent.click(await screen.findByText(/Defaults|恢复默认值/))
+  fireEvent.click(screen.getByText(/Save|保存/))
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith(
+    '/api/v1/servers/srvA/bindings/settings',
+    expect.objectContaining({ method: 'PUT' }),
+  ))
+  expect(screen.getByRole('button', { name: /Defaults|恢复默认值/ }).hasAttribute('disabled')).toBe(true)
+  expect(screen.getByRole('button', { name: /Discard changes|撤销修改/ }).hasAttribute('disabled')).toBe(true)
+  finish(new Response('{}', { headers: { 'Content-Type': 'application/json' } }))
+})
+test('binding policy keeps its draft after a failed save', async () => {
+  const fetcher = vi.fn((_url: string, init?: RequestInit) =>
+    Promise.resolve(
+      init?.method === 'PUT'
+        ? new Response('{"message":"save failed"}', { status: 500, headers: { 'Content-Type': 'application/json' } })
+        : new Response(
+            JSON.stringify({ requireBinding: false, maxPlayersPerAccount: 2, lifetimeSeconds: 300, maxAttempts: 5 }),
+            { headers: { 'Content-Type': 'application/json' } },
+          ),
+    ),
+  )
+  vi.stubGlobal('fetch', fetcher)
+  render(
+    <App>
+      <BindingForm path="servers/srvA/bindings/settings" />
+    </App>,
+  )
+  fireEvent.click(await screen.findByText(/Defaults|恢复默认值/))
+  fireEvent.click(screen.getByText(/Save|保存/))
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith(
+    '/api/v1/servers/srvA/bindings/settings',
+    expect.objectContaining({ method: 'PUT' }),
+  ))
+  await screen.findByText(/save failed/)
+  expect(screen.getByRole('button', { name: /Defaults|恢复默认值/ }).hasAttribute('disabled')).toBe(false)
+  expect(screen.getByRole('button', { name: /Save|保存/ }).hasAttribute('disabled')).toBe(false)
+})
 test('chat relay renders the correct server and chat endpoints', async () => {
   mock({
     chats: [group],

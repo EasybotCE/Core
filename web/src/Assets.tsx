@@ -129,11 +129,11 @@ export function Renderer() {
                           <Button
                             type="primary"
                             icon={<DownloadOutlined />}
-                            loading={busy || j.state === 'ready'}
+                            loading={busy}
                             onClick={() => change('POST')}
                           >
                             {j.state === 'ready'
-                              ? t('正在检测', 'Checking')
+                              ? t('重新安装 Chromium', 'Reinstall Chromium')
                               : j.state === 'failed'
                                 ? t('重试', 'Retry')
                                 : j.bytes

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -207,8 +208,9 @@ func TestSocialImageRouteAddsFormattedTextAndImageSegment(t *testing.T) {
 	conn := dialPlugin(t, manager, testToken)
 	defer conn.Close()
 	router.OnSocialEventSegments("image-event", adapterOf(t, manager), "999", "Alice", "看图", []adaptertypes.Segment{
-		{Type: "text", Data: map[string]string{"text": "看图"}},
+		{Type: "text", Data: map[string]string{"text": "看"}},
 		{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}},
+		{Type: "text", Data: map[string]string{"text": "图"}},
 	})
 	var packet map[string]any
 	if err := conn.ReadJSON(&packet); err != nil {
@@ -219,8 +221,33 @@ func TestSocialImageRouteAddsFormattedTextAndImageSegment(t *testing.T) {
 		t.Fatalf("unexpected image route payload %#v", packet)
 	}
 	first := extra[0].(map[string]any)
-	if first["type"] != float64(2) || first["text"] != "[999] Alice: 看图" {
+	if first["type"] != float64(2) || first["text"] != "[999] Alice: 看" {
 		t.Fatalf("formatted text was not preserved %#v", first)
+	}
+	image := extra[1].(map[string]any)
+	last := extra[2].(map[string]any)
+	if image["type"] != float64(3) || image["url"] != "https://img.test/a.png" || last["type"] != float64(2) || last["text"] != "图" {
+		t.Fatalf("original segment order/content was not preserved %#v", extra)
+	}
+	if strings.Contains(fmt.Sprint(packet["text"]), "看图看图") {
+		t.Fatalf("message body duplicated: %#v", packet)
+	}
+}
+
+func TestSocialPlainTextRouteOmitsExtra(t *testing.T) {
+	_, manager, router, _, _, _ := newTestStack(t)
+	conn := dialPlugin(t, manager, testToken)
+	defer conn.Close()
+	router.OnSocialEvent("text-event", adapterOf(t, manager), "999", "Alice", "hello")
+	var packet map[string]any
+	if err := conn.ReadJSON(&packet); err != nil {
+		t.Fatal(err)
+	}
+	if packet["text"] != "[999] Alice: hello" {
+		t.Fatalf("unexpected formatted text %#v", packet["text"])
+	}
+	if _, exists := packet["extra"]; exists {
+		t.Fatalf("plain text unexpectedly contains extra: %#v", packet["extra"])
 	}
 }
 

@@ -43,19 +43,18 @@ func (b release) executable(dir string) string {
 	return filepath.Join(dir, "chrome-headless-shell-"+b.platform, name)
 }
 func (r *ChromiumRenderer) executable() string {
-	if r.cfg.Executable != "" {
-		return r.cfg.Executable
-	}
-	if sys := detectChromium(); sys != "" {
-		return sys
-	}
-	if r.cfg.ManagedDir != "" {
-		path := target().executable(filepath.Join(r.cfg.ManagedDir, chromeVersion))
-		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
-			return path
+	return resolveChromiumExecutable(r.cfg.Executable, os.Stat, func() string {
+		if sys := detectChromium(); sys != "" {
+			return sys
 		}
-	}
-	return ""
+		if r.cfg.ManagedDir != "" {
+			path := target().executable(filepath.Join(r.cfg.ManagedDir, chromeVersion))
+			if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
+				return path
+			}
+		}
+		return ""
+	})
 }
 
 type DownloadStatus struct {
@@ -104,7 +103,32 @@ func NewDownload(parent context.Context, dir string, r *ChromiumRenderer) *Downl
 func (d *Download) partial() string {
 	return filepath.Join(d.dir, chromeVersion+"-"+d.build.platform+".part")
 }
-func (d *Download) Status() DownloadStatus { d.mu.Lock(); defer d.mu.Unlock(); return d.status }
+func (d *Download) installed() bool {
+	if d.build.platform == "" {
+		return false
+	}
+	st, err := os.Stat(d.build.executable(filepath.Join(d.dir, chromeVersion)))
+	return err == nil && st.Mode().IsRegular()
+}
+
+func (d *Download) refreshInstalledLocked() {
+	if d.cancel != nil || d.status.State != "ready" || d.installed() {
+		return
+	}
+	d.status.State = "idle"
+	d.status.Bytes = 0
+	if st, err := os.Stat(d.partial()); err == nil {
+		d.status.State = "paused"
+		d.status.Bytes = st.Size()
+	}
+}
+
+func (d *Download) Status() DownloadStatus {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.refreshInstalledLocked()
+	return d.status
+}
 func (d *Download) Cancel() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -128,8 +152,14 @@ func (d *Download) Start() error {
 	if d.closed || d.cancel != nil {
 		return errors.New("download unavailable or already running")
 	}
-	if d.status.State == "ready" {
+	if d.installed() {
+		d.status.State = "ready"
+		d.status.Bytes = d.build.size
 		return errors.New("Chromium is already installed")
+	}
+	if d.status.State == "ready" {
+		d.status.State = "idle"
+		d.status.Bytes = 0
 	}
 	if d.build.platform == "" {
 		return errors.New("no Chrome for Testing build for this platform")
@@ -207,22 +237,57 @@ func (d *Download) install(ctx context.Context) error {
 	final := filepath.Join(d.dir, chromeVersion)
 	// On Windows, Chrome's child processes can briefly retain a handle
 	// after the probe closes. Never publish until the full tree can move.
-	for attempt := 0; ; attempt++ {
-		err = os.Rename(stage, final)
-		if err == nil {
-			break
-		}
-		if runtime.GOOS != "windows" || !errors.Is(err, os.ErrPermission) || attempt >= 40 {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(125 * time.Millisecond):
-		}
+	if err := d.publish(stage, final, ctx); err != nil {
+		return err
 	}
 	_ = os.Remove(path)
 	return nil
+}
+
+func (d *Download) publish(stage, final string, ctx context.Context) error {
+	backup := ""
+	if _, err := os.Lstat(final); err == nil {
+		backup, err = os.MkdirTemp(d.dir, "chromium-backup-")
+		if err != nil {
+			return err
+		}
+		if err = os.Remove(backup); err != nil {
+			return err
+		}
+		if err = os.Rename(final, backup); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	var err error
+	for attempt := 0; ; attempt++ {
+		err = os.Rename(stage, final)
+		if err == nil {
+			if backup != "" {
+				_ = os.RemoveAll(backup)
+			}
+			return nil
+		}
+		if runtime.GOOS != "windows" || !errors.Is(err, os.ErrPermission) || attempt >= 40 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-time.After(125 * time.Millisecond):
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if backup != "" {
+		if restoreErr := os.Rename(backup, final); restoreErr != nil {
+			return fmt.Errorf("publish Chromium: %w (restore previous installation: %v)", err, restoreErr)
+		}
+	}
+	return err
 }
 
 func (d *Download) fetch(ctx context.Context, path string) error {

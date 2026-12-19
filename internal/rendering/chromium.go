@@ -424,6 +424,9 @@ func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 	st := RuntimeStatus{CheckedAt: checked, Executable: path}
 	if path == "" {
 		st.Error = "Chromium executable not found"
+		if configured := strings.TrimSpace(r.cfg.Executable); configured != "" {
+			st.Error = fmt.Sprintf("configured Chromium executable %q was not found, and no system or managed browser is available", configured)
+		}
 		r.setStatus(st)
 		return st
 	}
@@ -470,7 +473,7 @@ func (r *ChromiumRenderer) executablePath() string {
 
 func resolveChromiumExecutable(configured string, stat func(string) (os.FileInfo, error), fallback func() string) string {
 	if path := strings.TrimSpace(configured); path != "" {
-		if st, err := stat(path); err == nil && !st.IsDir() {
+		if st, err := stat(path); err == nil && st.Mode().IsRegular() {
 			return path
 		}
 	}
