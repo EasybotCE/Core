@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { formatUptime, parseUptimeSeconds } from '../src/shared/ui/uptime.ts'
+import { elapsedSecondsSince, formatUptime, parseUptimeSeconds } from '../src/shared/ui/uptime.ts'
 
 test('parseUptimeSeconds parses Go duration strings', () => {
   assert.equal(parseUptimeSeconds('0s'), 0)
@@ -19,4 +19,10 @@ test('formatUptime formats seconds into clean live counter strings', () => {
   assert.equal(formatUptime(7384), '2:03:04')
   assert.equal(formatUptime(90065), '1d 01:01:05')
   assert.equal(formatUptime(-1), '—')
+})
+
+test('elapsed uptime includes time passed since cached dashboard data was fetched', () => {
+  const fetchedAt = 1_000_000
+  assert.equal(elapsedSecondsSince(fetchedAt + 12_900, fetchedAt), 12)
+  assert.equal(elapsedSecondsSince(fetchedAt - 1000, fetchedAt), 0)
 })

@@ -15,6 +15,8 @@ import (
 func TestGatewayReconnectResumesAfterPersistedSequence(t *testing.T) {
 	var attempts atomic.Int32
 	resumed := make(chan map[string]any, 1)
+	readyForEvent := make(chan struct{})
+	received := make(chan Event, 1)
 	upgrader := websocket.Upgrader{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/token" {
@@ -38,6 +40,9 @@ func TestGatewayReconnectResumesAfterPersistedSequence(t *testing.T) {
 		}
 		resumed <- request
 		c.WriteJSON(map[string]any{"op": 0, "s": 3, "t": "RESUMED", "d": ""})
+		c.WriteJSON(map[string]any{"op": 0, "s": 4, "t": "RESUMED"})
+		<-readyForEvent
+		c.WriteJSON(map[string]any{"op": 0, "s": 5, "t": "GROUP_AT_MESSAGE_CREATE", "d": map[string]any{"id": "after-resume", "group_openid": "g", "author": map[string]string{"member_openid": "u"}}})
 		for {
 			if _, _, err := c.ReadMessage(); err != nil {
 				return
@@ -51,7 +56,13 @@ func TestGatewayReconnectResumesAfterPersistedSequence(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewQQRuntime("a", config, nil)
-	r.SetReceiver(func(Event) error { return nil })
+	r.SetReceiver(func(event Event) error {
+		select {
+		case received <- event:
+		default:
+		}
+		return nil
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r.Start(ctx)
@@ -64,5 +75,29 @@ func TestGatewayReconnectResumesAfterPersistedSequence(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("did not resume")
+	}
+	select {
+	case event := <-received:
+		if event.ID != "m" {
+			t.Fatalf("unexpected pre-resume event: %+v", event)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pre-resume event was not delivered")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for r.Status().State != StateConnected && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if r.Status().State != StateConnected {
+		t.Fatalf("RESUMED did not restore connected state: %+v", r.Status())
+	}
+	close(readyForEvent)
+	select {
+	case event := <-received:
+		if event.ID != "after-resume" {
+			t.Fatalf("unexpected post-resume event: %+v", event)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("post-resume event was not delivered")
 	}
 }

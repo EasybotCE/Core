@@ -11,7 +11,7 @@ import StatusPill from '../../shared/ui/StatusPill.vue'
 import { useAction } from '../../shared/ui/feedback'
 import { absoluteTime, relativeTime } from '../../shared/ui/relativeTime'
 import { resolveStatus } from '../../shared/ui/status'
-import { formatUptime, parseUptimeSeconds } from '../../shared/ui/uptime'
+import { elapsedSecondsSince, formatUptime, parseUptimeSeconds } from '../../shared/ui/uptime'
 import { api } from '../../shared/api'
 
 const refresh = useAction()
@@ -31,7 +31,7 @@ watch(
     const parsed = typeof seconds === 'number' && Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : parseUptimeSeconds(raw)
     if (parsed !== null) {
       baseUptimeSeconds.value = parsed
-      syncedAtMs.value = Date.now()
+      syncedAtMs.value = dashboard.dataUpdatedAt.value > 0 ? dashboard.dataUpdatedAt.value : Date.now()
       nowMs.value = syncedAtMs.value
     }
   },
@@ -50,7 +50,7 @@ onBeforeUnmount(() => {
 
 const liveUptime = computed(() => {
   if (baseUptimeSeconds.value === null) return dashboard.data.value?.uptime ?? '—'
-  const delta = Math.max(0, Math.floor((nowMs.value - syncedAtMs.value) / 1000))
+  const delta = elapsedSecondsSince(nowMs.value, syncedAtMs.value)
   return formatUptime(baseUptimeSeconds.value + delta)
 })
 
