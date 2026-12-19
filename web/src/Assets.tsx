@@ -64,12 +64,19 @@ export function Renderer() {
   const t = useText(),
     base = 'templates/runtime',
     path = base + '/download'
-  const runtime = useData<{ available: boolean; executable?: string; error?: string; version?: string }>(base)
+  const runtime = useData<{
+    available: boolean
+    executable?: string
+    source?: 'configured' | 'system' | 'managed'
+    error?: string
+    version?: string
+  }>(base)
   const [poll, set] = useState(0),
     download = useData<Job>(path, poll),
     { run, busy } = useAction()
   const state = download.data?.state,
     active = state === 'downloading' || state === 'verifying'
+  const canRepair = runtime.data?.source === 'managed' && !!runtime.data.executable && !runtime.data.available
   const { reload } = runtime
   const pendingInstall = useRef(false)
   useEffect(() => {
@@ -82,9 +89,9 @@ export function Renderer() {
       pendingInstall.current = false
     }
   }, [active, state, reload])
-  const change = (method: string) =>
+  const change = (method: string, repair = false) =>
     run(
-      () => api(path, method),
+      () => api(path, method, repair ? { repair: true } : undefined),
       () => {
         if (method === 'POST') pendingInstall.current = true
         download.reload()
@@ -125,14 +132,16 @@ export function Renderer() {
                           <Button disabled={busy} onClick={() => change('DELETE')}>
                             {t('取消', 'Cancel')}
                           </Button>
-                        ) : !r.executable ? (
+                        ) : !r.executable || canRepair ? (
                           <Button
                             type="primary"
                             icon={<DownloadOutlined />}
                             loading={busy}
-                            onClick={() => change('POST')}
+                            onClick={() => change('POST', canRepair)}
                           >
-                            {j.state === 'ready'
+                            {canRepair
+                              ? t('修复托管 Chromium', 'Repair managed Chromium')
+                              : j.state === 'ready'
                               ? t('重新安装 Chromium', 'Reinstall Chromium')
                               : j.state === 'failed'
                                 ? t('重试', 'Retry')

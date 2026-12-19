@@ -420,8 +420,8 @@ func urlPathUnescape(v string) (string, error) {
 }
 func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 	checked := time.Now().UTC()
-	path := r.executable()
-	st := RuntimeStatus{CheckedAt: checked, Executable: path}
+	path, source := r.executableSelection()
+	st := RuntimeStatus{CheckedAt: checked, Executable: path, Source: source}
 	if path == "" {
 		st.Error = "Chromium executable not found"
 		if configured := strings.TrimSpace(r.cfg.Executable); configured != "" {
@@ -468,16 +468,8 @@ func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 func (r *ChromiumRenderer) setStatus(st RuntimeStatus) { r.mu.Lock(); r.status = st; r.mu.Unlock() }
 func (r *ChromiumRenderer) Status() RuntimeStatus      { r.mu.Lock(); defer r.mu.Unlock(); return r.status }
 func (r *ChromiumRenderer) executablePath() string {
-	return resolveChromiumExecutable(r.cfg.Executable, os.Stat, detectChromium)
-}
-
-func resolveChromiumExecutable(configured string, stat func(string) (os.FileInfo, error), fallback func() string) string {
-	if path := strings.TrimSpace(configured); path != "" {
-		if st, err := stat(path); err == nil && st.Mode().IsRegular() {
-			return path
-		}
-	}
-	return fallback()
+	path, _ := r.executableSelection()
+	return path
 }
 
 func newProbeProfile(base string) (string, error) {

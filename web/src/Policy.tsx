@@ -155,7 +155,8 @@ export function BindingForm({ path }: { path: string }) {
                 loading={busy}
                 onClick={() =>
                   run(async () => {
-                    await api(path, 'PUT', p)
+                    const saved = await api<Policy>(path, 'PUT', p)
+                    q.setData(saved)
                     q.reload()
                     set(undefined)
                     void message.success(t('已保存', 'Saved'))

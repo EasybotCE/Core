@@ -203,34 +203,113 @@ func TestSendToChatImageUsesModSegmentFormat(t *testing.T) {
 	}
 }
 
-func TestSocialImageRouteAddsFormattedTextAndImageSegment(t *testing.T) {
-	_, manager, router, _, _, _ := newTestStack(t)
-	conn := dialPlugin(t, manager, testToken)
-	defer conn.Close()
-	router.OnSocialEventSegments("image-event", adapterOf(t, manager), "999", "Alice", "看图", []adaptertypes.Segment{
-		{Type: "text", Data: map[string]string{"text": "看"}},
-		{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}},
-		{Type: "text", Data: map[string]string{"text": "图"}},
-	})
-	var packet map[string]any
-	if err := conn.ReadJSON(&packet); err != nil {
-		t.Fatal(err)
+func TestSocialImageRoutesKeepTextAroundImageInPlace(t *testing.T) {
+	tests := []struct {
+		name, sender, content, format string
+		segments                      []adaptertypes.Segment
+		wantText                      string
+		wantExtra                     []map[string]any
+	}{
+		{
+			name:   "interleaved text around image",
+			sender: "Alice", content: "看[图片]图",
+			segments: []adaptertypes.Segment{
+				{Type: "text", Data: map[string]string{"text": "看"}},
+				{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}},
+				{Type: "text", Data: map[string]string{"text": "图"}},
+			},
+			wantText: "[999] Alice: 看图",
+			wantExtra: []map[string]any{
+				{"type": float64(2), "text": "[999] Alice: 看"},
+				{"type": float64(3), "url": "https://img.test/a.png", "summary": "[图片]"},
+				{"type": float64(2), "text": "图"},
+			},
+		},
+		{
+			name:   "image only",
+			sender: "Alice", content: "[图片]",
+			segments: []adaptertypes.Segment{{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}}},
+			wantText: "[999] Alice:",
+			wantExtra: []map[string]any{
+				{"type": float64(2), "text": "[999] Alice: "},
+				{"type": float64(3), "url": "https://img.test/a.png", "summary": "[图片]"},
+			},
+		},
+		{
+			name:   "image before trailing text",
+			sender: "Alice", content: "[图片]后",
+			segments: []adaptertypes.Segment{
+				{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}},
+				{Type: "text", Data: map[string]string{"text": "后"}},
+			},
+			wantText: "[999] Alice: 后",
+			wantExtra: []map[string]any{
+				{"type": float64(2), "text": "[999] Alice: "},
+				{"type": float64(3), "url": "https://img.test/a.png", "summary": "[图片]"},
+				{"type": float64(2), "text": "后"},
+			},
+		},
+		{
+			name:   "sender equals body and template has suffix",
+			sender: "看图", content: "看[图片]图", format: "{sender}：{content}！",
+			segments: []adaptertypes.Segment{
+				{Type: "text", Data: map[string]string{"text": "看"}},
+				{Type: "image", Data: map[string]string{"url": "https://img.test/a.png", "summary": "[图片]"}},
+				{Type: "text", Data: map[string]string{"text": "图"}},
+			},
+			wantText: "看图：看图！",
+			wantExtra: []map[string]any{
+				{"type": float64(2), "text": "看图：看"},
+				{"type": float64(3), "url": "https://img.test/a.png", "summary": "[图片]"},
+				{"type": float64(2), "text": "图！"},
+			},
+		},
 	}
-	extra, ok := packet["extra"].([]any)
-	if !ok || len(extra) != 3 {
-		t.Fatalf("unexpected image route payload %#v", packet)
-	}
-	first := extra[0].(map[string]any)
-	if first["type"] != float64(2) || first["text"] != "[999] Alice: 看" {
-		t.Fatalf("formatted text was not preserved %#v", first)
-	}
-	image := extra[1].(map[string]any)
-	last := extra[2].(map[string]any)
-	if image["type"] != float64(3) || image["url"] != "https://img.test/a.png" || last["type"] != float64(2) || last["text"] != "图" {
-		t.Fatalf("original segment order/content was not preserved %#v", extra)
-	}
-	if strings.Contains(fmt.Sprint(packet["text"]), "看图看图") {
-		t.Fatalf("message body duplicated: %#v", packet)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			db, manager, router, _, _, ruleID := newTestStack(t)
+			if test.format != "" {
+				rule, err := db.Get(context.Background(), "sync-rules", ruleID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var detail Route
+				if err := json.Unmarshal([]byte(rule.Detail), &detail); err != nil {
+					t.Fatal(err)
+				}
+				detail.SocialFmt = test.format
+				raw, _ := json.Marshal(detail)
+				rule.Detail = string(raw)
+				if _, err := db.Save(context.Background(), rule); err != nil {
+					t.Fatal(err)
+				}
+			}
+			conn := dialPlugin(t, manager, testToken)
+			defer conn.Close()
+			router.OnSocialEventSegments("image-event", adapterOf(t, manager), "999", test.sender, test.content, test.segments)
+			var packet map[string]any
+			if err := conn.ReadJSON(&packet); err != nil {
+				t.Fatal(err)
+			}
+			if packet["text"] != test.wantText {
+				t.Fatalf("formatted body = %#v, want %q", packet["text"], test.wantText)
+			}
+			extra, ok := packet["extra"].([]any)
+			if !ok || len(extra) != len(test.wantExtra) {
+				t.Fatalf("unexpected image route payload %#v", packet)
+			}
+			for i, want := range test.wantExtra {
+				got := extra[i].(map[string]any)
+				for key, value := range want {
+					if got[key] != value {
+						t.Fatalf("extra[%d][%q] = %#v, want %#v in %#v", i, key, got[key], value, extra)
+					}
+				}
+			}
+			if strings.Contains(fmt.Sprint(packet["text"]), "看图看图") {
+				t.Fatalf("message body duplicated: %#v", packet)
+			}
+		})
 	}
 }
 

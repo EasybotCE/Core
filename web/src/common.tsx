@@ -106,22 +106,35 @@ export async function api<T = unknown>(
 export function useData<T>(path: string, interval = 0) {
   const [state, set] = useState<{ path: string; data?: T; error?: string }>({ path })
   const [rev, bump] = useState(0)
-  const reload = useCallback(() => bump((n) => n + 1), [])
+  const requestVersion = useRef(0)
+  const reload = useCallback(() => {
+    requestVersion.current++
+    bump((n) => n + 1)
+  }, [])
+  const setData = useCallback(
+    (data: T) => {
+      requestVersion.current++
+      set({ path, data })
+    },
+    [path],
+  )
   useEffect(() => {
     if (!path) {
       set({ path })
       return
     }
     const controller = new AbortController()
+    const version = ++requestVersion.current
     let timer: number
     const load = async () => {
       try {
         const data = await api<T>(path, 'GET', undefined, controller.signal)
-        if (!controller.signal.aborted) set({ path, data })
+        if (!controller.signal.aborted && requestVersion.current === version) set({ path, data })
       } catch (e) {
-        if (!controller.signal.aborted) set({ path, error: String(e) })
+        if (!controller.signal.aborted && requestVersion.current === version) set({ path, error: String(e) })
       }
-      if (interval && !controller.signal.aborted) timer = window.setTimeout(load, interval)
+      if (interval && !controller.signal.aborted && requestVersion.current === version)
+        timer = window.setTimeout(load, interval)
     }
     void load()
     return () => {
@@ -129,7 +142,7 @@ export function useData<T>(path: string, interval = 0) {
       clearTimeout(timer)
     }
   }, [path, interval, rev])
-  return { ...(state.path === path ? state : {}), reload }
+  return { ...(state.path === path ? state : {}), reload, setData }
 }
 export function useAction() {
   const { message } = App.useApp()
@@ -158,7 +171,7 @@ export function Load<T>({
   query,
   children,
 }: {
-  query: ReturnType<typeof useData<T>>
+  query: Pick<ReturnType<typeof useData<T>>, 'path' | 'data' | 'error' | 'reload'>
   children: (data: T) => ReactNode
 }) {
   const t = useText()
@@ -299,4 +312,4 @@ export type Server = {
     lastSeenAt?: string
   }
 }
-export type Servers = ReturnType<typeof useData<Server[]>>
+export type Servers = Omit<ReturnType<typeof useData<Server[]>>, 'setData'>

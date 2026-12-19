@@ -10,7 +10,24 @@ func (s *server) browserDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodPost:
-		if err := d.Start(); err != nil {
+		var request struct {
+			Repair bool `json:"repair"`
+		}
+		if r.ContentLength > 0 && !decode(w, r, &request) {
+			return
+		}
+		if request.Repair {
+			if s.renderer == nil {
+				writeJSON(w, http.StatusConflict, map[string]string{"message": "managed Chromium repair requires a runtime probe"})
+				return
+			}
+			status := s.renderer.Probe(r.Context())
+			if status.Source != "managed" || status.Available {
+				writeJSON(w, http.StatusConflict, map[string]string{"message": "repair is allowed only for an unavailable managed Chromium installation"})
+				return
+			}
+		}
+		if err := d.StartRepair(request.Repair); err != nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"message": err.Error()})
 			return
 		}

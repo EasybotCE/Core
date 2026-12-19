@@ -122,13 +122,13 @@ func (r *Router) onSocialMessage(eventID, adapterID, groupID, senderName, conten
 		if route.AdapterID != adapterID || route.GroupID != groupID || !route.allowsSocialToMC() || route.excludes(content) {
 			continue
 		}
-		text := render(route.SocialFmt, defaultSocial, map[string]string{
+		values := map[string]string{
 			"group":   groupID,
 			"sender":  senderName,
 			"content": segmentText(segments, content),
-		})
+		}
+		text, payload := renderSocialSegments(route.SocialFmt, values, segments)
 		r.markEcho(route.ServerID, text)
-		payload := formattedSegments(segments, content, text)
 		var err error
 		if len(payload) == 0 {
 			err = r.bridge.SendToChat(route.ServerID, text)
@@ -143,20 +143,49 @@ func (r *Router) onSocialMessage(eventID, adapterID, groupID, senderName, conten
 	}
 }
 
-// formattedSegments preserves non-text segment ordering while applying the
-// route's surrounding format exactly once to the message text.
-func formattedSegments(segments []adaptertypes.Segment, content, formatted string) []adaptertypes.Segment {
+// renderSocialSegments inserts the formatted template prefix and suffix at the
+// content placeholder while preserving the adapter's original segment order.
+func renderSocialSegments(template string, values map[string]string, segments []adaptertypes.Segment) (string, []adaptertypes.Segment) {
+	content := values["content"]
+	marker := "\x00easybotce-content\x00"
+	for {
+		collision := strings.Contains(template, marker)
+		for _, value := range values {
+			collision = collision || strings.Contains(value, marker)
+		}
+		if !collision {
+			break
+		}
+		marker += "\x00"
+	}
+	markedValues := make(map[string]string, len(values))
+	for key, value := range values {
+		markedValues[key] = value
+	}
+	markedValues["content"] = marker
+	marked := render(template, defaultSocial, markedValues)
+	formatted := render(template, defaultSocial, values)
+	prefix, rest, hasContent := strings.Cut(marked, marker)
+	if !hasContent {
+		return formatted, formattedSegments(segments, formatted, "", false)
+	}
+	return formatted, formattedSegments(segments, prefix, strings.ReplaceAll(rest, marker, content), true)
+}
+
+// formattedSegments decorates the first and last text segments directly. When
+// a template omits {content}, its rendered text replaces the original text
+// segments while images and other supported segments retain their position.
+func formattedSegments(segments []adaptertypes.Segment, prefix, suffix string, includeContent bool) []adaptertypes.Segment {
 	if len(segments) == 0 {
 		return nil
 	}
 	hasNonText := false
-	firstText, lastText := -1, -1
+	firstText := -1
 	for i, segment := range segments {
 		if segment.Type == "text" {
 			if firstText < 0 {
 				firstText = i
 			}
-			lastText = i
 		} else {
 			hasNonText = true
 		}
@@ -164,41 +193,45 @@ func formattedSegments(segments []adaptertypes.Segment, content, formatted strin
 	if !hasNonText {
 		return nil
 	}
-	if firstText < 0 {
-		return append([]adaptertypes.Segment{{Type: "text", Data: map[string]string{"text": formatted}}}, segments...)
-	}
-	prefix, suffix := formatted, ""
-	if content != "" {
-		if at := strings.Index(formatted, content); at >= 0 && strings.Index(formatted[at+len(content):], content) < 0 {
-			prefix = formatted[:at]
-			suffix = formatted[at+len(content):]
-		} else {
-			prefix, suffix = formatted, ""
-			content = ""
-		}
-	}
 	result := make([]adaptertypes.Segment, len(segments))
 	for i, segment := range segments {
 		data := make(map[string]string, len(segment.Data))
 		for key, value := range segment.Data {
 			data[key] = value
 		}
-		if segment.Type == "text" {
-			if content == "" {
-				data["text"] = ""
-				if i == firstText {
-					data["text"] = formatted
-				}
+		result[i] = adaptertypes.Segment{Type: segment.Type, Data: data}
+	}
+	if includeContent {
+		if prefix != "" {
+			if result[0].Type == "text" {
+				result[0].Data["text"] = prefix + result[0].Data["text"]
 			} else {
-				if i == firstText {
-					data["text"] = prefix + data["text"]
-				}
-				if i == lastText {
-					data["text"] += suffix
-				}
+				result = append([]adaptertypes.Segment{{Type: "text", Data: map[string]string{"text": prefix}}}, result...)
 			}
 		}
-		result[i] = adaptertypes.Segment{Type: segment.Type, Data: data}
+		last := len(result) - 1
+		if suffix != "" {
+			if result[last].Type == "text" {
+				result[last].Data["text"] += suffix
+			} else {
+				result = append(result, adaptertypes.Segment{Type: "text", Data: map[string]string{"text": suffix}})
+			}
+		}
+		return result
+	}
+	if firstText < 0 {
+		if prefix == "" {
+			return result
+		}
+		return append([]adaptertypes.Segment{{Type: "text", Data: map[string]string{"text": prefix}}}, result...)
+	}
+	for i := range result {
+		if result[i].Type == "text" {
+			result[i].Data["text"] = ""
+			if i == firstText {
+				result[i].Data["text"] = prefix
+			}
+		}
 	}
 	return result
 }

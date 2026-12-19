@@ -118,7 +118,7 @@ test('changing binding policy writes only to the current server', async () => {
     </App>,
   )
   fireEvent.click(await screen.findByText(/Defaults|恢复默认值/))
-  fireEvent.click(screen.getByText(/Save|保存/))
+  fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
   await waitFor(() =>
     expect(f).toHaveBeenCalledWith(
       '/api/v1/servers/srvA/bindings/settings',
@@ -148,7 +148,7 @@ test('binding policy controls stay disabled while save is pending', async () => 
     </App>,
   )
   fireEvent.click(await screen.findByText(/Defaults|恢复默认值/))
-  fireEvent.click(screen.getByText(/Save|保存/))
+  fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
   await waitFor(() => expect(fetcher).toHaveBeenCalledWith(
     '/api/v1/servers/srvA/bindings/settings',
     expect.objectContaining({ method: 'PUT' }),
@@ -184,6 +184,48 @@ test('binding policy keeps its draft after a failed save', async () => {
   expect(screen.getByRole('button', { name: /Defaults|恢复默认值/ }).hasAttribute('disabled')).toBe(false)
   expect(screen.getByRole('button', { name: /Save|保存/ }).hasAttribute('disabled')).toBe(false)
 })
+test('a second binding save uses the first PUT response while its refresh is pending', async () => {
+  let gets = 0
+  const writes: Record<string, unknown>[] = []
+  const fetcher = vi.fn((_: string, init?: RequestInit) => {
+    if (init?.method === 'PUT') {
+      const saved = JSON.parse(String(init.body)) as Record<string, unknown>
+      writes.push(saved)
+      return Promise.resolve(new Response(JSON.stringify(saved), { headers: { 'Content-Type': 'application/json' } }))
+    }
+    gets++
+    if (gets > 1) return new Promise<Response>(() => {})
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({ requireBinding: false, maxPlayersPerAccount: 2, lifetimeSeconds: 300, maxAttempts: 5 }),
+        { headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+  })
+  vi.stubGlobal('fetch', fetcher)
+  render(
+    <App>
+      <BindingForm path="servers/srvA/bindings/settings" />
+    </App>,
+  )
+  await screen.findAllByRole('spinbutton')
+  const inputFor = (index: number) => screen.getAllByRole('spinbutton')[index]
+  const edit = (index: number, value: string) => {
+    const input = inputFor(index)
+    fireEvent.change(input, { target: { value } })
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' })
+  }
+
+  edit(0, '4')
+  fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
+  await waitFor(() => expect(writes).toHaveLength(1))
+  await waitFor(() => expect(gets).toBe(2))
+
+  edit(1, '10')
+  fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
+  await waitFor(() => expect(writes).toHaveLength(2))
+  expect(writes[1]).toMatchObject({ maxPlayersPerAccount: 4, lifetimeSeconds: 600 })
+}, 15000)
 test('chat relay renders the correct server and chat endpoints', async () => {
   mock({
     chats: [group],

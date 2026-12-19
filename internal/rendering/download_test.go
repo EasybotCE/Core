@@ -118,6 +118,50 @@ func TestDownloadRepairsMissingExecutableAndReplacesInstallationSafely(t *testin
 	}
 }
 
+func TestRepairProbeFailureKeepsExistingManagedInstall(t *testing.T) {
+	dir := t.TempDir()
+	d := NewDownload(t.Context(), dir, nil)
+	defer d.Close()
+	d.build = release{"test", 0, ""}
+	final := filepath.Join(dir, chromeVersion)
+	oldExecutable := d.build.executable(final)
+	if err := os.MkdirAll(filepath.Dir(oldExecutable), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldExecutable, []byte("working tree must survive"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	var archive bytes.Buffer
+	z := zip.NewWriter(&archive)
+	entry, err := z.Create("chrome-headless-shell-test/chrome-headless-shell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write([]byte("replacement")); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := archive.Bytes()
+	d.build.size = int64(len(data))
+	d.build.hash = fmt.Sprintf("%x", sha256.Sum256(data))
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }))
+	defer mirror.Close()
+	d.url = mirror.URL
+	d.probe = func(context.Context, string) error { return fmt.Errorf("simulated browser launch failure") }
+	if err := d.StartRepair(true); err != nil {
+		t.Fatalf("repair request rejected: %v", err)
+	}
+	if got := awaitDownload(t, d); got.State != "failed" {
+		t.Fatalf("failed repair state = %#v", got)
+	}
+	if content, err := os.ReadFile(oldExecutable); err != nil || string(content) != "working tree must survive" {
+		t.Fatalf("failed repair changed previous installation: %q, %v", content, err)
+	}
+}
+
 func TestPublishFailureRestoresPreviousInstallation(t *testing.T) {
 	dir := t.TempDir()
 	d := NewDownload(t.Context(), dir, nil)

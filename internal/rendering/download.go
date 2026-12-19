@@ -43,18 +43,35 @@ func (b release) executable(dir string) string {
 	return filepath.Join(dir, "chrome-headless-shell-"+b.platform, name)
 }
 func (r *ChromiumRenderer) executable() string {
-	return resolveChromiumExecutable(r.cfg.Executable, os.Stat, func() string {
-		if sys := detectChromium(); sys != "" {
-			return sys
+	path, _ := r.executableSelection()
+	return path
+}
+
+func (r *ChromiumRenderer) executableSelection() (string, string) {
+	managed := ""
+	if r.cfg.ManagedDir != "" && target().platform != "" {
+		managed = target().executable(filepath.Join(r.cfg.ManagedDir, chromeVersion))
+	}
+	return selectChromiumExecutable(r.cfg.Executable, managed, os.Stat, detectChromium)
+}
+
+func selectChromiumExecutable(configured, managed string, stat func(string) (os.FileInfo, error), system func() string) (string, string) {
+	if path := strings.TrimSpace(configured); path != "" {
+		if st, err := stat(path); err == nil && st.Mode().IsRegular() {
+			return path, "configured"
 		}
-		if r.cfg.ManagedDir != "" {
-			path := target().executable(filepath.Join(r.cfg.ManagedDir, chromeVersion))
-			if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
-				return path
-			}
+	}
+	if path := system(); path != "" {
+		if st, err := stat(path); err == nil && st.Mode().IsRegular() {
+			return path, "system"
 		}
-		return ""
-	})
+	}
+	if managed != "" {
+		if st, err := stat(managed); err == nil && st.Mode().IsRegular() {
+			return managed, "managed"
+		}
+	}
+	return "", ""
 }
 
 type DownloadStatus struct {
@@ -147,15 +164,25 @@ func (d *Download) Close() {
 	}
 }
 func (d *Download) Start() error {
+	return d.StartRepair(false)
+}
+
+// StartRepair replaces an existing managed browser only after the caller has
+// confirmed that the selected managed executable failed its runtime probe.
+func (d *Download) StartRepair(repair bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed || d.cancel != nil {
 		return errors.New("download unavailable or already running")
 	}
 	if d.installed() {
-		d.status.State = "ready"
-		d.status.Bytes = d.build.size
-		return errors.New("Chromium is already installed")
+		if !repair {
+			d.status.State = "ready"
+			d.status.Bytes = d.build.size
+			return errors.New("Chromium is already installed")
+		}
+	} else if repair {
+		return errors.New("managed Chromium installation is missing")
 	}
 	if d.status.State == "ready" {
 		d.status.State = "idle"
