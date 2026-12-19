@@ -1,0 +1,137 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, test, vi, expect } from 'vitest'
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { App } from 'antd'
+import Directory from './Directory'
+import Sync from './Sync'
+import { BindingForm } from './Policy'
+import Chats from './Chats'
+const server = { id: 'srvA', name: 'Alpha', enabled: true, detail: '{}' }
+const adapter = { ...server, id: 'bot', name: 'Bot', detail: JSON.stringify({ adapterType: 'Onebot11' }) }
+const servers = { data: [server], reload: vi.fn() }
+const group = {
+  name: 'Main',
+  account: 'Bot',
+  platform: 'Onebot11',
+  adapterId: 'bot',
+  peerType: 'group',
+  peerId: '100',
+  serverIds: ['srvA'],
+}
+function mock(data: Record<string, unknown>) {
+  const fetcher = vi.fn(
+    async (url: string) =>
+      new Response(JSON.stringify(data[url.replace('/api/v1/', '').split('?')[0]] ?? []), {
+        headers: { 'Content-Type': 'application/json' },
+      }),
+  )
+  vi.stubGlobal('fetch', fetcher)
+  return fetcher
+}
+beforeEach(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe = vi.fn()
+      unobserve = vi.fn()
+      disconnect = vi.fn()
+    },
+  )
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+  }))
+  history.replaceState(null, '', '#/')
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+test('bindings point to the owning server and the precise binding', async () => {
+  mock({
+    'directory/bindings': {
+      items: [
+        {
+          key: 'b1',
+          bindings: [
+            { id: 'b1', serverId: 'srvA', platformType: 'qq', accountId: '123', playerUuid: 'alex' },
+          ],
+        },
+      ],
+      total: 1,
+    },
+  })
+  render(<Directory kind="bindings" servers={servers} />)
+  expect((await screen.findByRole('link')).getAttribute('href')).toBe('#/servers/srvA/bindings?focus=b1')
+})
+test('changing binding policy writes only to the current server', async () => {
+  const f = mock({
+    'servers/srvA/bindings/settings': {
+      requireBinding: false,
+      maxPlayersPerAccount: 2,
+      lifetimeSeconds: 300,
+      maxAttempts: 5,
+    },
+  })
+  render(
+    <App>
+      <BindingForm path="servers/srvA/bindings/settings" />
+    </App>,
+  )
+  fireEvent.click(await screen.findByText(/Defaults|恢复默认值/))
+  fireEvent.click(screen.getByText(/Save|保存/))
+  await waitFor(() =>
+    expect(f).toHaveBeenCalledWith(
+      '/api/v1/servers/srvA/bindings/settings',
+      expect.objectContaining({ method: 'PUT', body: expect.stringContaining('"lifetimeSeconds":300') }),
+    ),
+  )
+})
+test('chat relay renders the correct server and chat endpoints', async () => {
+  mock({
+    chats: [group],
+    sync: [
+      {
+        id: 'relay',
+        serverId: 'srvA',
+        adapterId: 'bot',
+        groupId: '100',
+        state: 'offline',
+        direction: 'social2mc',
+      },
+    ],
+  })
+  const { container } = render(<Sync servers={servers} />)
+  await screen.findByText(/Alpha ← Main/)
+  expect(container.querySelector('[marker-start]')).toBeTruthy()
+  expect(container.querySelector('[marker-end]')).toBeNull()
+})
+test('protected members cannot be selected and preview makes no removal request', async () => {
+  history.replaceState(null, '', '#/groups/bot/group/100')
+  const base = 'chats/bot/100/'
+  const f = mock({
+    chats: [group],
+    [base + 'policy']: { rule: { op: 'any', servers: ['srvA'] }, version: 'a', graceHours: 0 },
+    [base + 'preview']: {
+      token: 'test',
+      canRemove: true,
+      items: [
+        { id: '1', name: 'Owner', reason: 'protected', candidate: false, bound: {} },
+        { id: '2', name: 'Alex', reason: 'candidate', candidate: true, bound: {} },
+      ],
+    },
+  })
+  render(
+    <App>
+      <Chats list={[adapter]} servers={servers} />
+    </App>,
+  )
+  fireEvent.click(await screen.findByText(/Member cleanup|未绑定成员清理/))
+  fireEvent.click(await screen.findByText(/Preview cleanup|生成清理预览/))
+  const checks = await screen.findAllByRole('checkbox')
+  expect(checks.map((c) => c.hasAttribute('disabled'))).toEqual([true, false])
+  expect(f.mock.calls.some(([path]) => path.endsWith('/execute'))).toBe(false)
+})

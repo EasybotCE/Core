@@ -132,6 +132,7 @@ var leadingMentionTarget = regexp.MustCompile(`^<@!?([0-9A-Za-z]+)>\s*`)
 var leadingBotMention = regexp.MustCompile(`^(?:<@!?[0-9A-Za-z]+>\s*)+`)
 
 type QQRuntime struct {
+	runtimeID   string
 	logger      *slog.Logger
 	receive     func(Event) error
 	id          string
@@ -151,7 +152,7 @@ type QQRuntime struct {
 }
 
 func NewQQRuntime(id string, config QQConfig, onEvent func(Event)) *QQRuntime {
-	return &QQRuntime{id: id, config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return &QQRuntime{id: id, runtimeID: newEcho(), config: config, onEvent: onEvent, status: Status{State: StateStopped}, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
 // SetLogger must be called before Start or Webhook delivery begins.

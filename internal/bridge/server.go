@@ -305,6 +305,20 @@ func (m *Manager) handleFrame(s *session, raw []byte) {
 			s.writeJSON(map[string]any{"op": OpCallBack, "callback_id": header.CallbackID, "kick": true, "kick_message": "服务器绑定配置暂时不可用，请稍后重试。"})
 			return
 		}
+		if db, ok := m.db.(interface {
+			State(context.Context, string, string, string, any) error
+		}); ok {
+			var a model.Access
+			err := db.State(context.Background(), "access", s.serverID, "policy", &a)
+			reason := a.Denied(packet.Player.PlayerUUID, packet.Player.PlayerName, time.Now())
+			if err != nil {
+				reason = "访问控制暂时不可用，请稍后重试。"
+			}
+			if reason != "" {
+				s.writeJSON(map[string]any{"op": OpCallBack, "callback_id": header.CallbackID, "kick": true, "kick_message": reason})
+				return
+			}
+		}
 		result := model.BindingJoinResult{}
 		if m.call.OnPlayerJoin != nil {
 			var err error

@@ -21,12 +21,14 @@ type SocialSender interface {
 //	{"serverId":"...","adapterId":"...","groupId":"...","direction":"both",
 //	 "mcFormat":"[{server}] {player}: {content}","socialFormat":"[{group}] {sender}: {content}"}
 type Route struct {
-	ServerID     string `json:"serverId"`
-	AdapterID    string `json:"adapterId"`
-	GroupID      string `json:"groupId"`
-	Direction    string `json:"direction"`
-	MinecraftFmt string `json:"mcFormat"`
-	SocialFmt    string `json:"socialFormat"`
+	ID              string   `json:"-"`
+	ServerID        string   `json:"serverId"`
+	AdapterID       string   `json:"adapterId"`
+	GroupID         string   `json:"groupId"`
+	Direction       string   `json:"direction"`
+	MinecraftFmt    string   `json:"mcFormat"`
+	SocialFmt       string   `json:"socialFormat"`
+	ExcludePrefixes []string `json:"excludePrefixes,omitempty"`
 }
 
 const (
@@ -47,13 +49,14 @@ type Router struct {
 	social SocialSender
 	logger *slog.Logger
 
-	mu     sync.Mutex
-	recent map[string]time.Time
-	seen   map[string]time.Time
+	mu      sync.Mutex
+	recent  map[string]time.Time
+	seen    map[string]time.Time
+	results map[string][]Delivery
 }
 
 func NewRouter(db Repository, bridgeManager *Manager, social SocialSender, logger *slog.Logger) *Router {
-	return &Router{db: db, bridge: bridgeManager, social: social, logger: logger, recent: make(map[string]time.Time), seen: make(map[string]time.Time)}
+	return &Router{results: map[string][]Delivery{}, db: db, bridge: bridgeManager, social: social, logger: logger, recent: make(map[string]time.Time), seen: make(map[string]time.Time)}
 }
 
 // OnMinecraftChat forwards a plugin chat line to every matching social group.
@@ -61,7 +64,7 @@ func (r *Router) OnMinecraftChat(serverID string, packet SyncMessagePacket) {
 	content := strings.TrimSpace(packet.Message)
 	// The Minecraft plugin marks parsed chat commands explicitly; do not leak
 	// command bodies into linked social groups.
-	if packet.UseCommand || content == "" {
+	if packet.UseCommand || filteredChat(content) {
 		return
 	}
 	if r.consumeEcho(serverID, content) {
@@ -69,7 +72,7 @@ func (r *Router) OnMinecraftChat(serverID string, packet SyncMessagePacket) {
 	}
 	serverName := r.serverName(serverID)
 	for _, route := range r.routes() {
-		if route.ServerID != serverID || !route.allowsMCToSocial() {
+		if route.ServerID != serverID || !route.allowsMCToSocial() || route.excludes(content) {
 			continue
 		}
 		text := render(route.MinecraftFmt, defaultMinecraft, map[string]string{
@@ -77,7 +80,11 @@ func (r *Router) OnMinecraftChat(serverID string, packet SyncMessagePacket) {
 			"player":  packet.Player.PlayerName,
 			"content": content,
 		})
-		if _, err := r.social.Send(context.Background(), route.AdapterID, "group", route.GroupID, text); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, err := r.social.Send(ctx, route.AdapterID, "group", route.GroupID, text)
+		cancel()
+		r.report(route.ID, DirectionMCToChat, err)
+		if err != nil {
 			r.logger.Warn("forward minecraft chat to social failed",
 				"server_id", serverID, "adapter_id", route.AdapterID, "group", route.GroupID, "error", err)
 		}
@@ -96,13 +103,18 @@ func (r *Router) OnSocialEvent(eventID, adapterID, groupID, senderName, content 
 	r.onSocialMessage(eventID, adapterID, groupID, senderName, content)
 }
 
+func filteredChat(content string) bool {
+	fields := strings.Fields(content)
+	return content == "" || strings.HasPrefix(content, "/") || len(fields) >= 2 && (strings.EqualFold(fields[0], "bind") || fields[0] == "绑定")
+}
+
 func (r *Router) onSocialMessage(eventID, adapterID, groupID, senderName, content string) {
 	content = strings.TrimSpace(content)
-	if content == "" || (eventID != "" && !r.firstEvent(adapterID, eventID)) {
+	if filteredChat(content) || (eventID != "" && !r.firstEvent(adapterID, eventID)) {
 		return
 	}
 	for _, route := range r.routes() {
-		if route.AdapterID != adapterID || route.GroupID != groupID || !route.allowsSocialToMC() {
+		if route.AdapterID != adapterID || route.GroupID != groupID || !route.allowsSocialToMC() || route.excludes(content) {
 			continue
 		}
 		text := render(route.SocialFmt, defaultSocial, map[string]string{
@@ -111,7 +123,9 @@ func (r *Router) onSocialMessage(eventID, adapterID, groupID, senderName, conten
 			"content": content,
 		})
 		r.markEcho(route.ServerID, text)
-		if err := r.bridge.SendToChat(route.ServerID, text); err != nil {
+		err := r.bridge.SendToChat(route.ServerID, text)
+		r.report(route.ID, DirectionChatToMC, err)
+		if err != nil {
 			r.logger.Warn("forward social message to minecraft failed",
 				"server_id", route.ServerID, "adapter_id", adapterID, "error", err)
 		}
@@ -149,6 +163,7 @@ func (r *Router) routes() []Route {
 		if route.Direction == "" {
 			route.Direction = DirectionBoth
 		}
+		route.ID = record.ID
 		routes = append(routes, route)
 	}
 	return routes
@@ -160,6 +175,15 @@ func (r *Router) serverName(serverID string) string {
 		return "Minecraft"
 	}
 	return status.ServerName
+}
+
+func (route Route) excludes(content string) bool {
+	for _, prefix := range route.ExcludePrefixes {
+		if prefix != "" && strings.HasPrefix(content, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (route Route) allowsMCToSocial() bool {
@@ -237,3 +261,24 @@ func render(template, fallback string, values map[string]string) string {
 	}
 	return strings.TrimSpace(strings.NewReplacer(replacements...).Replace(template))
 }
+
+type Delivery struct {
+	At        time.Time `json:"at"`
+	Direction string    `json:"direction"`
+	Error     string    `json:"error,omitempty"`
+}
+
+func (r *Router) report(id, d string, e error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v := Delivery{At: time.Now().UTC(), Direction: d}
+	if e != nil {
+		v.Error = e.Error()
+	}
+	if r.results == nil {
+		r.results = map[string][]Delivery{}
+	}
+	a := append([]Delivery{v}, r.results[id]...)
+	r.results[id] = a[:min(20, len(a))]
+}
+func (r *Router) Recent(id string) []Delivery { r.mu.Lock(); defer r.mu.Unlock(); return r.results[id] }

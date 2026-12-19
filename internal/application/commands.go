@@ -26,7 +26,13 @@ type CommandAction struct {
 	TextFallback      string `json:"textFallback,omitempty"`
 	FallbackOnFailure bool   `json:"fallbackOnFailure,omitempty"`
 }
+type CommandPeer struct {
+	AdapterID string `json:"adapterId"`
+	PeerID    string `json:"peerId"`
+	PeerType  string `json:"peerType"`
+}
 type TextCommand struct {
+	Conversations  []CommandPeer  `json:"conversations,omitempty"`
 	Action         *CommandAction `json:"action,omitempty"`
 	RequireBinding bool           `json:"requireBinding,omitempty"`
 	Keyword        string         `json:"keyword"`
@@ -237,6 +243,11 @@ func ValidateCommandRecord(item Record) error {
 	if c.MinArgs < 0 || c.MaxArgs < c.MinArgs || c.MaxArgs > 32 || c.UserCooldown < 0 || c.UserCooldown > 86400 || c.PeerCooldown < 0 || c.PeerCooldown > 86400 || c.PerMinute < 1 || c.PerMinute > 600 {
 		return bad("参数数目、冷却或每分钟限额无效（限额 1–600）")
 	}
+	for _, peer := range c.Conversations {
+		if peer.AdapterID == "" || peer.PeerID == "" || (peer.PeerType != "group" && peer.PeerType != "channel" && peer.PeerType != "private") {
+			return bad("请选择有效的会话")
+		}
+	}
 	for _, kind := range c.PeerTypes {
 		if kind != "group" && kind != "private" && kind != "channel" {
 			return bad("会话类型无效")
@@ -386,7 +397,14 @@ func (s *Commands) inspect(ctx context.Context, item Record, e types.Event) (Com
 		d.Reason = "group_command_not_allowed"
 		return d, c
 	}
-	if !inScope(c.AdapterIDs, e.AdapterID) || !inScope(c.PeerTypes, e.MessageType) || !inScope(c.PeerIDs, e.PeerID) || !inScope(c.UserIDs, e.SenderID) {
+	matchedPeer := len(c.Conversations) == 0
+	for _, p := range c.Conversations {
+		if p.AdapterID == e.AdapterID && p.PeerType == e.MessageType && p.PeerID == e.PeerID {
+			matchedPeer = true
+			break
+		}
+	}
+	if !matchedPeer || !inScope(c.AdapterIDs, e.AdapterID) || !inScope(c.PeerTypes, e.MessageType) || !inScope(c.PeerIDs, e.PeerID) || !inScope(c.UserIDs, e.SenderID) {
 		d.Reason = "scope_denied"
 		return d, c
 	}

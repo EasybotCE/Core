@@ -41,7 +41,7 @@ type Status = adaptertypes.Status
 type Event = adaptertypes.Event
 type APIError = adaptertypes.APIError
 
-var Capabilities = []string{"group_message_receive", "private_message_receive", "group_message_send", "private_message_send", "group_list", "heartbeat"}
+var Capabilities = []string{"group_message_receive", "private_message_receive", "group_message_send", "private_message_send", "group_list", "heartbeat", "group_members", "group_kick"}
 
 func ParseConfig(raw json.RawMessage) (Config, error) {
 	config := Config{}
@@ -228,6 +228,11 @@ func (r *Runtime) SendMessage(ctx context.Context, messageType, peerID string, m
 
 func (r *Runtime) sendMessage(ctx context.Context, messageType, peerID string, message any) (string, error) {
 	params := map[string]any{"message": message}
+	// Standard QQ IDs are numbers. Preserve opaque IDs from compatible adapters.
+	var target any = peerID
+	if n, err := numberID(peerID); err == nil {
+		target = n
+	}
 	if _, text := message.(string); text {
 		params["auto_escape"] = true
 	}
@@ -235,10 +240,10 @@ func (r *Runtime) sendMessage(ctx context.Context, messageType, peerID string, m
 	switch messageType {
 	case "group":
 		action = "send_group_msg"
-		params["group_id"] = peerID
+		params["group_id"] = target
 	case "private":
 		action = "send_private_msg"
-		params["user_id"] = peerID
+		params["user_id"] = target
 	default:
 		return "", &APIError{Code: "adapter_invalid_target", Message: "消息目标类型必须是 group 或 private"}
 	}
@@ -617,6 +622,9 @@ func errorCode(err error) string {
 func dataString(data map[string]any, key string) string {
 	if data == nil || data[key] == nil {
 		return ""
+	}
+	if n, ok := data[key].(float64); ok {
+		return fmt.Sprintf("%.f", n)
 	}
 	return fmt.Sprint(data[key])
 }

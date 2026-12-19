@@ -1,6 +1,6 @@
-# WebUI 设计规格
+# 旧版 Vue WebUI 设计规格
 
-> 状态：实例工作台、Bridge 聚合快照、三态主题和操作反馈已实现。本文记录当前界面结构与维护规范；自动化和浏览器模拟验证不代替真实 Minecraft 插件、社交账号或公网环境验收。
+> 本文仅供查阅旧版设计。当前 `web/` 已切换到 React，构建和使用范围见 [管理台说明](../web/README.md) 和 [当前导航决策](adr/0006-console-information-architecture.md)。
 
 ## 1. 技术栈与交付方式
 

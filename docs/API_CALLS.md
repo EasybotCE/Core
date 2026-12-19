@@ -90,6 +90,44 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 
 若启用 `requireBinding`，未绑定玩家加入时会通过 `PLAYER_JOIN` 回调要求插件踢出玩家并显示提示；不要仅凭配置写入成功就推断插件已实现或已执行该回调。
 
+## 本地工作台接口
+
+下表以 `/api/v1` 为前缀。沿用 `easybot_session` 和现有写请求来源检查。未登录返回 401。参数、失效关联及无效预览返回 400 和 `message`。实际清理逐人返回结果，请逐项检查。数据库版本 18 增加本地状态与审计表，无需重新建立原有绑定和会话。
+
+| 路径 | 用途 |
+| --- | --- |
+| `GET/PUT /servers/{serverId}/bindings/settings` | 支持部分更新。`lifetimeSeconds` 为 60–1800，默认 300。`maxAttempts` 为 1–10，默认 5。`kickMessage` 支持 `#code` 和 `#time`。`success`、`expired`、`conflict`、`limit` 为结果消息 |
+| `POST /servers/{serverId}/commands/simulate` | 草稿传 `{detail,enabled,event}`，编辑已有命令时附 `draftId` 核验当前服务器的允许列表。直接模拟已保存命令传 `{id,event}` |
+| `GET/PUT /servers/{serverId}/access` | 写入 `{whitelist,entries}`，每项为 `{identity,allow,reason,expiresAt}`，时间为 RFC3339 或 null。返回 `{policy,audit}`。Bridge 进服回调按服执行 |
+| `GET /chats` | 发现的会话、所属账号、平台、连接状态、服务器 ID。身份为账号、会话类型、会话 ID 三元组 |
+| `GET /chats/{adapter}/{peer}/members` | 仅用于普通群聊，返回最新成员。频道和私聊不使用该路由 |
+| `GET/PUT /chats/{adapter}/{peer}/policy` | 读写保留策略，更新须传旧 `version`，首次创建省略。`graceHours` 为 0–8760，`exempt` 为平台成员 ID 字符串数组 |
+| `POST /chats/{adapter}/{peer}/preview` | 按已保存策略返回 `{token,items,canRemove}`，同群新预览替换旧预览，五分钟有效 |
+| `POST /chats/{adapter}/{peer}/execute` | `{"token":"...","ids":["..."]}`。仅可提交预览候选人，一次性消费。逐人重读成员、机器人权限、策略、关联和绑定，返回 `removed`、`skipped` 或 `failed` 及原因 |
+| `GET /chats/{adapter}/{peer}/audit` | 最近 200 条策略变更、移除请求与执行结果 |
+| `GET/POST /sync`、`PUT/DELETE /sync/{id}` | 跨群服关系。状态 `ready`、`offline`、`invalid`、`paused`。`recent` 为进程内每条规则最近 20 次转发结果 |
+| `GET /directory/{players,accounts,bindings}` | 只读，`q`、`serverId`、`bound`、`online`（玩家）、`page`（从 1 开始），返回 `{items,total}`，每页 20 条。档案按服或会话保留最近观测，未知在线状态不计入离线 |
+
+保留条件示例。`any` 和 `all` 可以包含服务器及子条件，嵌套最多五层。`atLeast` 只计算所选服务器。任一被引用的关联失效时暂停清理。
+
+```json
+{
+  "graceHours": 24,
+  "exempt": ["12345678"],
+  "rule": {
+    "op": "any",
+    "servers": ["survival"],
+    "children": [{"op":"atLeast","servers":["creative","games","test"],"n":2}]
+  }
+}
+```
+
+### 外接适配器的成员能力
+
+- [OneBot 11](https://github.com/botuniverse/onebot-11/blob/master/api/public.md) 使用数字 `group_id` 与 `user_id`。预览调用 `get_group_member_list`，执行前分别用 `get_group_member_info` 和 `no_cache:true` 复查机器人和成员。移除使用 `set_group_kick`，`reject_add_request:false`。标准没有通用机器人标记，保护本机已识别账号及协议端标记的机器人，其余请加入豁免。
+- [QQ 官方群成员列表](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html) 使用 OpenID 和游标分页。列表及详情需白名单（11253）。[机器人群内状态](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html) 必须明确授权 `remove_member`。[移除接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_batch_remove_members.post.html) 每次提交一人，便于核对回执。40103011 表示管理端未启用，40103012 表示群主未授权。平台限流时不自动重试移除。
+- [Satori](https://satori.chat/zh-CN/introduction.html) 为后续协议参考，当前未接入。
+
 ## 4. 配置 Minecraft 与社交群同步
 
 服务器列表使用 `GET /api/v1/servers`，每条记录附带 `bridge` 实时状态及 `groupCount`（当前服务器已关联会话数）；详情和基础设置使用 `GET/PUT /api/v1/servers/{serverId}`。没有 Bridge 运行时时，列表中的状态为 `unavailable`，不以 enabled 推断在线。服务器记录中的 `address` 是身份/备注字段，不是 Bridge 拨号目标；Bridge 监听地址、端口、TLS 和路径属于 Core 全局配置。
@@ -99,22 +137,20 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 聊天转发仍可使用 `sync-rules` 记录关联 Minecraft 服务器与社交群；服务器的命令功能、允许命令及会话开关则由服务器群组关联独立管理。配置中的 `adapterId` 是适配器记录 ID，`groupId` 是适配器对应的群 ID。
 
 1. 创建并启动可用的社交适配器。
-2. 用 `GET /api/v1/social/groups?adapterId=<adapter-id>` 发现或读取群/频道；随后通过 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}` 设置 `linked:true`、`enabled:true`。每服务器的 `commandsEnabled` 与 `allowedCommands` 也在该关联上保存；聊天同步不要求启用命令。适配器侧目录只用于发现，不再保存启用或命令开关，也没有对话级别的写接口。
-3. 创建启用的 `sync-rules` 记录：
+2. 用 `GET /api/v1/social/groups?adapterId=<adapter-id>` 发现或读取群/频道；随后通过 `PUT /api/v1/servers/{serverId}/groups/{adapterId}/{peerType}/{peerId}` 设置 `linked:true`、`enabled:true`。每服务器的 `commandsEnabled` 与 `allowedCommands` 也在该关联上保存；聊天同步不要求启用命令。适配器侧目录只用于发现，不再保存启用或命令开关，群聊自身的保留策略通过独立接口写入。
+3. 使用强类型互通接口。既有 `sync-rules` 记录继续生效。
 
 ```sh
-curl -b cookies.txt -H 'Content-Type: application/json' \
-  -d '{"kind":"sync-rules","name":"生存服群聊","enabled":true,"detail":"{\"serverId\":\"<server-id>\",\"adapterId\":\"<adapter-id>\",\"groupId\":\"<group-id>\",\"direction\":\"both\",\"mcFormat\":\"[{server}] {player}: {content}\",\"socialFormat\":\"[{group}] {sender}: {content}\"}"}' \
-  "$BASE/api/v1/records"
+curl -b cookies.txt -H 'Content-Type: application/json'   -d '{"serverId":"<server-id>","adapterId":"<adapter-id>","groupId":"<group-id>","enabled":true,"direction":"both","excludePrefixes":["!"]}'   "$BASE/api/v1/sync"
 ```
-
-`detail` 字段格式：
 
 | 字段 | 说明 |
 | --- | --- |
 | `serverId` | Minecraft `servers` 记录 ID |
 | `adapterId` | 社交适配器记录 ID |
 | `groupId` | 社交群 ID |
+| `link` | 明确确认时传 true。只在缺少关联时与规则一起新建关联，命令权限关闭。已禁用的关联须回服务器启用 |
+| `excludePrefixes` | 双向过滤的消息前缀数组，至多 32 项，每项至多 128 字节 |
 | `direction` | `both`、`mc2social`（Minecraft 到社交平台）或 `social2mc`（社交平台到 Minecraft）；缺省按 `both` 处理 |
 | `mcFormat` | Minecraft 消息转出模板，支持 `{server}`、`{player}`、`{content}` |
 | `socialFormat` | 社交消息转入模板，支持 `{group}`、`{sender}`、`{content}` |
@@ -360,7 +396,7 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
 | `GET /api/v1/servers/{serverId}/bindings` | 列出当前服务器的绑定 |
 | `DELETE /api/v1/servers/{serverId}/bindings/{id}` | 删除当前服务器的绑定 |
 | `GET /api/v1/servers/{serverId}/bindings/audit` | 查询当前服务器的绑定审计 |
-| `GET/PUT /api/v1/servers/{serverId}/bindings/settings` | 读取/保存 maxPlayersPerAccount，默认 2，范围 1–32；小于 1 恢复默认，大于 32 使用 32 |
+| `GET/PUT /api/v1/servers/{serverId}/bindings/settings` | 按服绑定策略，包括 maxPlayersPerAccount（默认 2，范围 1–32）、requireBinding、lifetimeSeconds、maxAttempts 和提示 |
 
 自动群消息确认格式为 `绑定 <验证码>`；Core 按验证码所属服务器校验当前适配器和群的启用关联。共享群可以确认不同服务器的挑战，不受命令消费方及命令允许列表限制。旧 groupId 字段不再作为授权边界；管理员 HTTP 确认是显式管理操作，不把请求体群 ID 当作平台身份。所有旧全局绑定接口返回 410。
 
@@ -376,7 +412,8 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `GET /api/v1/setup/status` | 初始化状态（公开） |
 | `GET /api/v1/auth/session` | 当前会话状态（公开） |
 | `POST /api/v1/auth/login`、`POST /api/v1/auth/logout` | 登录 / 退出 |
-| `GET /api/v1/app/info`、`GET /api/v1/dashboard/data` | 应用信息 / 首页统计 |
+| `GET /api/v1/app/info` | 应用信息 |
+| `GET /api/v1/dashboard/data` | 首页统计、运行时间和近期日志。`resources` 按时间升序提供主机采样，每 3 秒一次，最多 41 条。首轮完成前可能为 `null`。每条含 `at`（RFC 3339）、`cpu`（百分比）、`memory` 与 `disk`（`used`、`total` 单位为字节，磁盘取配置目录所在卷）、`rx` 与 `tx`（收发字节/秒）。无法获取的指标及首次网络速率为 `null` |
 | `GET /api/v1/records?kind={kind}` | 列出指定 kind 的配置记录 |
 | `POST /api/v1/records`、`PUT /api/v1/records/{kind}/{id}`、`DELETE /api/v1/records/{kind}/{id}` | 通用记录增改删；适配器需使用专用接口，群记录不支持手工 CRUD |
 | `GET /api/v1/adapter/types`、`GET /api/v1/adapter/list` | 适配器类型 / 配置列表 |
@@ -463,6 +500,13 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | `GET /api/v1/render-jobs/{renderId}` | 渲染任务状态、耗时、尺寸、被阻止的请求与控制台日志 |
 | `GET /api/v1/render-jobs/{renderId}/image` | 受控读取渲染 PNG，任务过期或不存在返回 404 |
 | `GET /api/v1/templates/runtime` | 浏览器探测状态，`available:false` 时渲染不可用 |
+| `GET /api/v1/templates/runtime/download` | 查询当前 Core 的 Chromium 安装任务 |
+| `POST /api/v1/templates/runtime/download` | 无需请求体。启动、续传或重试。任务已运行、已安装或平台不支持时返回 409 |
+| `DELETE /api/v1/templates/runtime/download` | 请求取消，保留已下载部分。继续查询直到任务停止 |
+
+三个下载接口均要求本地管理会话。成功返回 `state`、`total`（总字节）、`bytes`（已下载字节）、`speed`（字节/秒），失败时附带 `error`。任务从 `idle` 进入 `downloading` 和 `verifying`，完成后为 `ready`，取消后为 `paused`，失败时为 `failed`。安装状态与当前渲染器的可用性分开判断，安装完成后重新调用运行探测接口。
+
+Core 从 npmmirror 下载固定版本的 Chrome for Testing Headless Shell，检查大小和 SHA-256，解压并启动探测成功后才发布到配置目录的 `appdata/chromium`。重启后可手动续传同版本的分片。镜像忽略 Range 时从头接收，校验不符的分片会丢弃。
 
 渲染失败会返回错误消息；浏览器不可用时不会返回伪成功图片。
 
@@ -527,7 +571,7 @@ Bridge 的 `START_BIND`、`PLAYER_JOIN` 与账号查询按已认证的服务器�
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/v1/plugin-pages?serverId={id}` | 该服务器可见的插件页面 |
-| `GET /api/v1/plugins/{pluginId}/pages/{pageId}?serverId={id}` | 加载页面与数据，body 可选查询参数对象 |
+| `GET /api/v1/plugins/{pluginId}/pages/{pageId}?serverId={id}` | 加载当前服务器授权的 `page`、`data` 和按名称排序的动作数组 `actions`。同名页面按 `serverId` 隔离，body 可选查询参数对象 |
 | `POST /api/v1/plugins/{pluginId}/pages/{pageId}/actions/{action}?serverId={id}` | 执行页面动作，body 为动作输入 JSON |
 
 页面访问要求该服务器上的插件实例正在运行；未授权或未运行返回 `403`。页面 schema 与动作结果都由 WebUI 受控渲染，插件不能注入主页面。

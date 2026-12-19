@@ -24,6 +24,7 @@ import (
 )
 
 type ChromiumConfig struct {
+	ManagedDir      string
 	Executable      string
 	MaxConcurrent   int
 	DefaultTimeout  time.Duration
@@ -128,10 +129,7 @@ func (r *ChromiumRenderer) allocator() (context.Context, error) {
 	if r.allocCtx != nil {
 		return r.allocCtx, nil
 	}
-	path := r.cfg.Executable
-	if path == "" {
-		path = detectChromium()
-	}
+	path := r.executable()
 	if path == "" {
 		return nil, ErrUnavailable
 	}
@@ -418,10 +416,7 @@ func urlPathUnescape(v string) (string, error) {
 }
 func (r *ChromiumRenderer) Probe(ctx context.Context) RuntimeStatus {
 	checked := time.Now().UTC()
-	path := r.cfg.Executable
-	if path == "" {
-		path = detectChromium()
-	}
+	path := r.executable()
 	st := RuntimeStatus{CheckedAt: checked, Executable: path}
 	if path == "" {
 		st.Error = "Chromium executable not found"
