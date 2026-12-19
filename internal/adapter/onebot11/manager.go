@@ -372,7 +372,7 @@ func (m *Manager) Capabilities(ctx context.Context, id string) ([]string, error)
 		return nil, err
 	}
 	if adapterType == "QQBot" {
-		return []string{"group_message_receive", "private_message_receive", "group_message_send", "private_message_send", "channel_message_receive", "channel_message_send", "guild_channel_list", "gateway", "webhook", "heartbeat", "durable_inbox"}, nil
+		return []string{"group_message_receive", "private_message_receive", "group_message_send", "private_message_send", "channel_message_receive", "channel_message_send", "guild_channel_list", "gateway", "heartbeat", "durable_inbox"}, nil
 	}
 	return append([]string(nil), Capabilities...), nil
 }

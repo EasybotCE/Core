@@ -15,7 +15,7 @@ import (
 
 func TestQQEventDiagnosticsIncludeUnknownTypesWithoutMessageBody(t *testing.T) {
 	var output bytes.Buffer
-	r := NewQQRuntime("adapter-test", QQConfig{Mode: "gateway"}, nil)
+	r := NewQQRuntime("adapter-test", QQConfig{}, nil)
 	r.SetLogger(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	if err := r.dispatch("FUTURE_EVENT", json.RawMessage(`{"content":"private message must not be logged"}`)); err != nil {
 		t.Fatal(err)

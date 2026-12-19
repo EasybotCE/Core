@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Alert, Button, Input, Modal, Select, Switch, Tag } from 'antd'
 import Directory from './Chats'
+import { retainedAdapterConfig } from './features/adapters/adapterConfig'
 import { PlusOutlined } from '@ant-design/icons'
 import {
   api,
@@ -35,8 +36,6 @@ function Editor({ record, close, saved }: { record?: Server; close: () => void; 
     [name, rename] = useState(record?.name || ''),
     [config, set] = useState(initial.config)
   const qq = type === 'QQBot'
-  const modeKey = 'mode' in config ? 'mode' : 'Mode'
-  const mode = String(config[modeKey] || 'gateway')
   const heartbeatKey = 'useHeartBeat' in config ? 'useHeartBeat' : 'UseHeartBeat'
   const field = (key: string, label = key, secret = false) => {
     const alias = Object.keys(config).find((k) => k.toLowerCase() === key.toLowerCase()) || key
@@ -71,7 +70,7 @@ function Editor({ record, close, saved }: { record?: Server; close: () => void; 
             api(record ? 'adapter/' + id(record.id) : 'adapter/create', record ? 'PUT' : 'POST', {
               ...(!record && { adapterType: type }),
               displayName: name,
-              configJson: JSON.stringify(config),
+              configJson: JSON.stringify(qq ? retainedAdapterConfig(type, config, new Set()) : config),
             }),
           saved,
         )
@@ -99,18 +98,9 @@ function Editor({ record, close, saved }: { record?: Server; close: () => void; 
         </label>
         {qq ? (
           <>
-            <label>
-              {t('连接模式', 'Connection')}
-              <Select
-                value={mode}
-                options={['gateway', 'webhook'].map((value) => ({ value }))}
-                onChange={(value) => set({ ...config, [modeKey]: value })}
-              />
-            </label>
             {field('AppID')}
             {field('BotOpenID')}
             {field('AppSecret', 'AppSecret', true)}
-            {record && mode === 'webhook' && <code>/callbacks/qq/{record.id}</code>}
           </>
         ) : (
           <>
