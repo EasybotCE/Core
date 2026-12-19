@@ -81,4 +81,4 @@ node build.mjs
 
 ### Minecraft Bridge
 
-Core 提供独立 Bridge WebSocket 服务端（默认端口 26991），不包含 Minecraft 插件本体。可使用授权范围内已有的 EasyBot 插件连接；HTTP 管理 API、Bridge v2 帧协议、操作字段及验证边界见[API 调用手册](docs/API_CALLS.md)，部署提示见 [`docs/BRIDGE_MCDR.md`](docs/BRIDGE_MCDR.md)。
+Core 提供独立 Bridge WebSocket 服务端（默认端口 26991），不包含 Minecraft 插件本体。可使用授权范围内已有的 EasyBot 插件连接；HTTP 管理 API、原版 Bridge 帧协议、操作字段及验证边界见[API 调用手册](docs/API_CALLS.md)，部署提示见 [`docs/BRIDGE_MCDR.md`](docs/BRIDGE_MCDR.md)。

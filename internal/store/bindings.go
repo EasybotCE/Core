@@ -342,6 +342,29 @@ func (s *Store) SocialAccountForPlayer(ctx context.Context, serverID, playerUUID
 	return b, err
 }
 
+// BoundPlayerNames returns only known names for the Java GET_BIND_INFO response.
+// UUID-only records cannot be safely resolved to names here.
+func (s *Store) BoundPlayerNames(ctx context.Context, serverID, platform, accountID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, s.query(`SELECT player_uuid FROM player_bindings
+        WHERE server_id=? AND account_id=? AND CASE WHEN LOWER(TRIM(platform_type))='onebot11' THEN 'qq' ELSE LOWER(TRIM(platform_type)) END=?
+        AND player_uuid LIKE 'name:%' ORDER BY bound_at,id`), serverID, accountID, model.Platform(platform))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var identity string
+		if err := rows.Scan(&identity); err != nil {
+			return nil, err
+		}
+		if name, ok := strings.CutPrefix(identity, "name:"); ok && name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, rows.Err()
+}
+
 // ServerPlayerBindingForAccount resolves the Minecraft player bound to one
 // social account on one server. It returns bound=false when the account has no
 // binding there, so template context can distinguish "not bound" from "bound".

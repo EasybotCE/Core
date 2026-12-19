@@ -25,7 +25,7 @@ func TestAccessOnBridgeJoin(t *testing.T) {
 			t.Fatal(e)
 		}
 		packet := map[string]any{"op": OpPacket, "callback_id": "join", "exec_op": ExecPlayerJoin, "player": map[string]any{"player_uuid": "uuid-1", "player_name": "Steve"}}
-		if e := conn.WriteJSON(envelopePacketForTest(m, sid, i+1, packet)); e != nil {
+		if e := conn.WriteJSON(packet); e != nil {
 			t.Fatal(e)
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))

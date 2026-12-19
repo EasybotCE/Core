@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | [开发说明.md](开发说明.md) | 当前 | 本地开发、构建、配置、数据库和运行边界 |
 | [WEBUI.md](WEBUI.md) | 当前 | 管理台信息架构、服务器实例工作台、主题和交互规范 |
-| [API_CALLS.md](API_CALLS.md) | 当前 | 当前管理 HTTP API 与 Bridge v2 协议调用手册 |
+| [API_CALLS.md](API_CALLS.md) | 当前 | 当前管理 HTTP API 与原版 Bridge 协议调用手册 |
 | [API_BRIDGE_SNAPSHOT.md](API_BRIDGE_SNAPSHOT.md) | 已实现 | `GET /api/v1/servers/{serverId}/bridge` 的聚合快照契约 |
 | [SERVER_SCOPE.md](SERVER_SCOPE.md) | 当前 | 服务器作用域的数据归属、隔离规则和现有 HTTP 路由 |
 | [COMMANDS.md](COMMANDS.md) | 当前 | 文本命令、身份权限、模拟、诊断和审计边界 |

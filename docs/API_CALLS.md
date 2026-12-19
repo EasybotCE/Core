@@ -1,6 +1,6 @@
 # EasyBotCE API 调用手册
 
-本文说明当前 Core 中可调用的管理 HTTP API，以及 Minecraft 插件连接 Core 所用的 Bridge WebSocket v2 协议。接口说明以当前路由和运行时代码为准；不代表尚未实现的 Minecraft 插件本体，也不替代真实服务端互通验收。目标页面结构和 Bridge 聚合快照设计见 [WebUI 设计规格](WEBUI.md)、[API Bridge 快照](API_BRIDGE_SNAPSHOT.md) 与 [ADR 0001](adr/0001-server-detail-workspace.md)。聚合快照已实现，字段、缓存和插件查询支持边界以快照契约为准。
+本文说明当前 Core 中可调用的管理 HTTP API，以及 Minecraft 插件连接 Core 所用的 EasyBot Bridge 1.7.x WebSocket 协议。接口说明以当前路由和运行时代码为准；不代表尚未实现的 Minecraft 插件本体，也不替代真实服务端互通验收。目标页面结构和 Bridge 聚合快照设计见 [WebUI 设计规格](WEBUI.md)、[API Bridge 快照](API_BRIDGE_SNAPSHOT.md) 与 [ADR 0001](adr/0001-server-detail-workspace.md)。聚合快照已实现，字段、缓存和插件查询支持边界以快照契约为准。
 
 ## 1. 地址与传输
 
@@ -11,7 +11,7 @@
 
 配置文件中的 `server.address` 和 `bridge.address` 分别控制监听地址。Bridge TLS 独立于管理站点 TLS：配置 `bridge.tls.certificate` 与 `bridge.tls.privateKey` 后，插件使用 `wss://<core-host>:26991/bridge`。默认配置未启用 TLS；跨不可信网络连接必须使用 TLS，并通过防火墙限制可访问范围。`0.0.0.0` 是服务端绑定地址，不是客户端应连接的主机名。
 
-管理 API 的 JSON 请求使用 `Content-Type: application/json`，请求体最大 1 MiB。除健康检查、登录和会话检查等明确公开的路径外，`/api/v1/*` 需要管理登录 cookie；Bridge 使用单独的服务器令牌派生 HMAC，不使用管理 cookie。
+管理 API 的 JSON 请求使用 `Content-Type: application/json`，请求体最大 1 MiB。除健康检查、登录和会话检查等明确公开的路径外，`/api/v1/*` 需要管理登录 cookie；Bridge 使用单独的服务器令牌，不使用管理 cookie。
 
 ## 2. 管理 API 登录
 
@@ -157,85 +157,33 @@ curl -b cookies.txt -H 'Content-Type: application/json'   -d '{"serverId":"<serv
 
 命令类 Minecraft 聊天事件若标记 `use_command: true`，不会转发到社交平台。双向转发会抑制短时间内的自身回声；社交事件 ID 的去重状态在当前进程内保留，最长 10 分钟。转发依赖对应 Bridge 在线、同步规则启用以及该服务器的会话关联已启用；相关配置 CRUD 成功不等于消息已由真实 Minecraft 插件收发。
 
-## 5. Bridge v2 WebSocket 握手
+## 5. EasyBot Bridge WebSocket 握手
 
 ### 5.1 连接和 Hello
 
-插件连接到 `ws(s)://<core-host>:26991/bridge`。Core 接受 WebSocket 后，在 10 秒内等待识别帧，并先发送以下**未封装**的 Hello 帧：
+插件连接 `ws://127.0.0.1:26991/bridge`。部分插件默认连接 26990，需按 Core 的监听地址修改。跨不可信网络时必须配置 TLS 并使用 `wss://`。每条消息都是独立的 UTF-8 JSON 文本帧，单条上限 1 MiB。Core 先发送 Hello。
 
 ```json
-{
-  "op": 0,
-  "protocol_version": 2,
-  "auth_method": "hmac-sha256",
-  "version": "EasyBotCE Bridge/2",
-  "system": "Go",
-  "dotnet": "",
-  "session_id": "<本次连接 ID>",
-  "token": "<本次连接随机 nonce>",
-  "interval": 120
-}
+{"op":0,"version":"EasybotCE","system":"Go","dotnet":"","session_id":"<连接 UUID>","token":"<随机值>","interval":120}
 ```
 
-这里 Hello 中的 `token` 是一次性 nonce，**不是服务器令牌**。服务器令牌只能在插件本地用于计算 HMAC，不应以明文放进识别帧。
+### 5.2 Identify 与 IdentifySuccess
 
-### 5.2 Identify 与 HMAC
-
-插件回复一条未封装的 Identify（`op: 1`）。`timestamp` 为 Unix 秒；`connection_id` 取 Hello 的 `session_id`；`server_id` 是上节创建的服务器记录 ID。HMAC 输入按 UTF-8 编码，字段之间使用单个换行，末尾没有换行：
-
-```text
-EasybotCE-bridge-v2\n<connection_id>\n<hello_nonce>\n<server_id>\n<timestamp>
-```
-
-计算 `HMAC-SHA256(key=服务器令牌, message=上述字节)`，将 32 字节摘要编码成 64 个小写十六进制字符作为 `proof`。Core 允许时间戳与服务端时间相差最多 120 秒。
-
-下面帧中的时间戳仅用于展示格式，实际调用必须替换为当前 Unix 秒；尖括号标记的值也都是占位符。
+插件在 10 秒内回复 Identify，使用管理台为该服务器生成的令牌。Hello 里的随机值仅用于保持客户端字段兼容，不能填入 Identify。
 
 ```json
-{
-  "op": 1,
-  "protocol_version": 2,
-  "connection_id": "<Hello.session_id>",
-  "server_id": "<server-record-id>",
-  "timestamp": 1767225600,
-  "proof": "<64 位小写十六进制 HMAC-SHA256>",
-  "plugin_version": "1.2.3",
-  "server_description": "Paper 1.21.4",
-  "capabilities": ["SYNC_MESSAGE", "SEND_TO_CHAT"]
-}
+{"op":1,"token":"<服务器令牌>","plugin_version":"<插件版本>","server_description":"Paper"}
 ```
 
-算法伪代码：
-
-```text
-message = UTF8("EasybotCE-bridge-v2\n" + connection_id + "\n" + nonce + "\n" + server_id + "\n" + decimal(timestamp))
-proof = lowercase_hex(HMAC_SHA256(UTF8(server_token), message))
-```
-
-认证成功后 Core 返回 `op: 3` 的 IdentifySuccess，内含服务器名称和 `support_get_plugin_list: false`。此确认帧本身已经是带 `payload` 的 v2 envelope，也是 Core 方向的第一条已认证帧；客户端发送的 Identify 是握手阶段最后一条未封装帧。认证失败、服务器不存在/停用、令牌错误、时间戳过期或版本不符都会关闭连接。每条服务器记录同时只保留一个活动会话；新会话会取代旧会话。
-
-### 5.3 认证后的帧封装
-
-Identify 成功后的每一条 WebSocket JSON 消息都必须是 v2 envelope。服务端和客户端都使用如下字段：
+Core 只接受能唯一匹配到一条已启用记录的令牌。多条记录共用令牌时，需先在管理台分别轮换。授权成功后，服务器身份绑定到本次连接，业务帧无法指定其他服务器。同一台服务器重新连接会替换前一条连接。
 
 ```json
-{
-  "protocol_version": 2,
-  "connection_id": "<本次 Hello.session_id>",
-  "server_id": "<server-record-id>",
-  "request_id": "<每帧唯一 ID>",
-  "timestamp": 1767225601,
-  "sequence": 1,
-  "type": "SYNC_MESSAGE",
-  "payload": {
-    "op": 4,
-    "callback_id": "<需要回调时填写>",
-    "exec_op": "SYNC_MESSAGE"
-  }
-}
+{"op":3,"server_name":"生存服","support_get_plugin_list":false}
 ```
 
-要求：`protocol_version` 必须为 2；`connection_id` 和 `server_id` 必须与握手一致；每帧 `request_id` 非空且最长 128 字符；`timestamp` 使用 Unix 秒且在 ±120 秒内；插件到 Core 的 `sequence` 必须严格递增；`type` 和 `payload` 必须存在。建议每帧使用唯一 `request_id`。两端分别维护自己的出站序号；IdentifySuccess 是 Core 序号 1 的帧，插件的首个已认证帧也可从序号 1 开始。服务端单帧上限为 1 MiB。服务端出站帧的业务字段也会平铺在 envelope 顶层，并在 `payload` 中重复；客户端应按 `payload` 处理一次，避免重复分发。
+无效首包、重复鉴权和旧 v2 封装帧会触发关闭码 `1002`。令牌错误、重复或服务器停用时鉴权返回 `1008`。轮换令牌时当前连接会断开，需更新插件配置。协议直接传递长期令牌，没有应用层签名和序列号防重放机制。不要在工单、日志或截图中暴露令牌。
+
+### 5.3 心跳与业务帧
 
 `op` 的数字值固定如下：
 
@@ -243,16 +191,29 @@ Identify 成功后的每一条 WebSocket JSON 消息都必须是 v2 envelope。�
 | ---: | --- | --- |
 | `0` | Core → 插件 | Hello（仅握手阶段，不封装） |
 | `1` | 插件 → Core | Identify（仅握手阶段，不封装） |
-| `2` | 双向 | Heartbeat（认证后需封装；Core 不另发 pong） |
+| `2` | 插件 → Core | Heartbeat，直接发送 `{"op":2}`，Core 不另发业务层 pong |
 | `3` | Core → 插件 | IdentifySuccess（认证成功通知） |
 | `4` | 双向 | Packet，请求或事件，配合 `exec_op` |
 | `5` | 双向 | Callback，使用 `callback_id` 对应请求 |
 
-Core 在 Hello 中通告 `interval: 120` 秒。插件应保持连接并定期发心跳，建议不超过该间隔。Core 读超时约为 270 秒。连接意外关闭后，插件应退避重连并重新执行完整 HMAC 握手。
+Core 在 Hello 中通告 `interval: 120` 秒。插件应保持连接并定期发心跳，建议不超过该间隔。Core 读超时约为 270 秒。连接意外关闭后，插件应退避重连并重新执行令牌鉴权。
 
 ## 6. Minecraft 插件到 Core 的操作
 
-以下业务对象放在 envelope 的 `payload` 中。普通事件使用 `op: 4`；需要 Core 回答的操作必须带唯一 `callback_id`，并用 `op: 5` 回包。
+普通事件使用 `op: 4`，业务字段直接放在顶层。插件需要回执时提供唯一的 `callback_id`，Core 以 `op: 5` 返回相同的 `callback_id` 和 `exec_op`。单向事件可以使用空回调 ID。
+
+### `NEED_SYNC_SETTING` 与 `SYNC_SETTINGS_UPDATED`
+
+Java 客户端在登录成功后主动请求同步设置。Core 通过独立的 `op: 4` 消息下发默认同步模式和零费用，实际消息路由由服务器会话关联与互通规则控制。以下每行各为一条消息。
+
+```jsonl
+{"op":4,"exec_op":"NEED_SYNC_SETTING","callback_id":""}
+{"op":4,"exec_op":"SYNC_SETTINGS_UPDATED","callback_id":"<UUID>","sync_mode":0,"sync_money":0}
+```
+
+### `REPORT_PLAYER` 玩家预登录
+
+插件通过顶层 `player_name` 和 `player_uuid` 上报身份。Core 记录当前服务器的玩家观察信息，忽略 `player_ip`。此消息不增加在线人数，准入判断仍由 `PLAYER_JOIN` 完成。
 
 ### `SYNC_MESSAGE`：聊天
 
@@ -298,7 +259,7 @@ Core 清理换行/空字符并限制聊天内容长度；空消息丢弃。命�
 {"op":4,"exec_op":"SERVER_STATE_CHANGED","callback_id":"event-4","players":"Steve,Alex"}
 ```
 
-`players` 是逗号分隔的在线玩家名列表；空字符串表示 0 人。Core 只用它更新 Bridge 在线人数。
+`players` 是逗号分隔的在线玩家名列表；尾部分隔符和空项忽略，空字符串表示 0 人。Core 只用它更新 Bridge 在线人数。
 
 ### `PLAYER_JOIN`：绑定准入回调
 
@@ -311,10 +272,10 @@ Core 清理换行/空字符并限制聊天内容长度；空消息丢弃。命�
 Core 回应 `op: 5`：
 
 ```json
-{"op":5,"callback_id":"join-1","kick":true,"kick_message":"请先完成账号绑定后再进入服务器。"}
+{"op":5,"callback_id":"join-1","exec_op":"PLAYER_JOIN","kick":true,"kick_message":"请先完成账号绑定后再进入服务器。"}
 ```
 
-仅当服务器配置要求绑定且玩家没有绑定时才应踢出。校验异常且配置要求绑定时也会拒绝加入；插件应按回调执行游戏内踢出，并在插件侧记录操作结果。
+名单限制、强制绑定、身份不完整或配置不可用都可能导致拒绝加入。插件按 `kick` 与 `kick_message` 执行准入结果。
 
 ### `START_BIND`：为玩家创建绑定码
 
@@ -342,6 +303,10 @@ Core 回 `platform`、`name`、`uuid` 与 ISO-8601 `time`；未找到绑定时�
 {"op":5,"callback_id":"account-1","exec_op":"GET_SOCIAL_ACCOUNT","time":"2026-01-01T00:00:00Z","platform":"qqbot","name":"Alice","uuid":"<社交平台账号 ID>"}
 ```
 
+### `GET_BIND_INFO` 与 `QUERY_BIND_STATUS`
+
+两者都按当前服务器与 `player_name` 查询。`GET_BIND_INFO` 返回 `id`、`name`、`platform` 以及逗号分隔的 `bind_names`，仅列出该账号在本服已知的规范化玩家名。`QUERY_BIND_STATUS` 返回 `is_bound` 与 `social_accounts` 数组，数组元素含 `platform`、`name` 和 `uuid`。当前绑定流程每位玩家对应零个或一个社交账号。跨平台二次确认 `CONFIRM_BIND` 尚未开放，返回失败回执。
+
 ## 7. Core 到 Minecraft 插件的操作
 
 ### `SEND_TO_CHAT`：向游戏广播聊天
@@ -356,7 +321,11 @@ Core 回 `platform`、`name`、`uuid` 与 ISO-8601 `time`；未找到绑定时�
 
 ### `RUN_COMMAND`：请求执行 Minecraft 命令
 
-Core Bridge 运行时包含 `RUN_COMMAND` 能力，包字段为 `player_name`、`command`、`enable_papi`；空 `player_name` 表示控制台执行。插件应返回 `op:5` 和相同 `callback_id`。但当前管理 HTTP API **没有公开触发该调用的路由**，也没有命令白名单或独立沙箱；不要为不受信任调用者开放任意命令执行。收到插件回执只表示插件回了调，不证明命令效果成功。
+管理员通过 `POST /api/v1/servers/{serverId}/console` 请求执行。Core 发出 `player_name`、`command`、`enable_papi`，空 `player_name` 表示游戏控制台。Java 客户端用相同的 `callback_id` 回复 `op:5`、`exec_op:"RUN_COMMAND"`、`success` 和 `text`。回执仅反映插件处理情况，游戏内效果需单独确认。此通道没有命令白名单或独立沙箱。
+
+### 服务器快照
+
+Core 使用 `GET_SERVER_INFO`、`GET_EXTENSIONS`、`PLAYER_LIST` 请求服务器信息、扩展与玩家列表。字段与超时规则见[快照契约](API_BRIDGE_SNAPSHOT.md)。
 
 ## 8. Bridge 状态、测试发送与令牌轮换 API
 
@@ -375,7 +344,7 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
   "$BASE/api/v1/bridge/<server-id>/send"
 ```
 
-状态数组元素字段包括 `serverId`、`serverName`、`state`（`online` / `offline`）、`protocolVersion`、`onlinePlayers`，以及可选 `pluginVersion`、`serverDescription`、`connectionId`、`capabilities`、`remoteAddr`、`connectedAt`、`lastSeenAt`、`lastError`。状态来自当前进程的真实已认证连接；配置记录的 `enabled` 不代表在线。无运行时返回 `503`，未知记录返回 `404`。
+状态数组元素字段包括 `serverId`、`serverName`、`state`（`online` / `offline`）、`protocolVersion`、`onlinePlayers`，以及可选 `pluginVersion`、`serverDescription`、`connectionId`、`capabilities`、`remoteAddr`、`connectedAt`、`lastSeenAt`、`lastError`。`protocolVersion: 1` 是 Core 管理接口对原版协议的标记，握手不传版本号。状态来自当前进程的真实已认证连接；配置记录的 `enabled` 不代表在线。无运行时返回 `503`，未知记录返回 `404`。
 
 发送成功响应为 `200 {"sent":true}`；文本必须是 1–2000 字节，服务器离线返回 `503`，参数无效返回 `400`。该成功结果只是 WebSocket 写入成功，并无游戏端 ACK。令牌轮换见第 3 节。
 
@@ -577,9 +546,9 @@ Core 从 npmmirror 下载固定版本的 Chrome for Testing Headless Shell，检
 
 ## 13. 当前实现边界与验证状态
 
-- 已实现：Core 的 Bridge v2 WebSocket 服务端、HMAC 挑战认证、封装帧校验、聊天/进退服/死亡/在线人数接收、`SEND_TO_CHAT`、`RUN_COMMAND` 回调等待、绑定相关操作、状态查询和消息同步规则。
-- 未实现：Minecraft 插件本体不在此仓库；`REPORT_PLAYER` 当前无处理分支，`GET_SERVER_INFO` 当前无 Core 出站调用，插件列表能力明确返回 false。不要仅凭协议常量推断这些操作已可用。
-- 已有自动化验证：`go test ./internal/bridge` 覆盖握手、错误鉴权/重放、连接生命周期、部分双向转发、状态与绑定回调。测试使用本地 WebSocket 客户端/替身。
+- 已实现的 Core 功能包括原版 Bridge 令牌鉴权、心跳、消息转发、玩家状态、绑定查询与准入、命令回执以及服务器快照。
+- Core 不打包 Minecraft 插件。插件列表能力声明为 false。跨平台确认、在线更新与任意扩展 RPC 未开放，不支持的请求带有回调 ID 时会收到错误回执。
+- `go test ./internal/bridge` 覆盖鉴权、重复令牌、连接撤销、双向转发、状态与绑定回调。另以原版 Java Bridge 1.7.1、1.7.5、1.7.6 和模拟游戏端在本机验证了协议互通。
 - 尚未由此文档或自动化测试证明：指定 Minecraft 插件成功加载、真实游戏内聊天双向收发、Paper/Spigot/Folia 兼容、公网 WSS、真实命令执行效果及插件侧权限行为。部署后应先用测试服验证，并把 `online` 状态、游戏内消息和服务器日志作为端到端证据。
 - 模板与插件（第 11、12 节）：真实浏览器渲染已在本机 Edge 验证，生成有效 PNG 并通过渲染任务与受控图片读取校验；真实插件样例已通过自动化验收，覆盖命令、事件、页面、存储、两服隔离与禁用后失效。仍未验证：真实平台图片送达（缺 OneBot/QQ 凭据）、渲染并发压测与最低配置、恶意外链/超大文件/死循环的完整对抗测试集。插件为 Goja 同进程运行，不是操作系统级沙箱。
 

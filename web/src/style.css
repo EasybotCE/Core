@@ -587,7 +587,10 @@ label .ant-input-affix-wrapper .ant-input {
   *::before,
   *::after {
     transition-duration: 0s !important;
-    animation-duration: 0.01ms !important;
+    /* 保留动画结束事件，同时让加载指示器停止循环。 */
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
   }
 }
 

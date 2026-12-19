@@ -241,6 +241,9 @@ func (h *Service) BridgeCallbacks() bridge.Callbacks {
 				h.router.OnMinecraftChat(serverID, packet)
 			}
 		},
+		OnReportPlayer: func(serverID string, player bridge.PlayerInfo) {
+			h.observe(model.Observation{ServerID: serverID, Identity: player.PlayerUUID, Name: player.PlayerName})
+		},
 		OnEnterExit: func(serverID string, packet bridge.SyncEnterExitMessagePacket) {
 			state := "left"
 			eventType := "server.player.leave"

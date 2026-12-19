@@ -14,7 +14,7 @@ func TestSharedGroupChatUsesEachServersAssociation(t *testing.T) {
 			db, manager, router, social, oneID, _ := newTestStack(t)
 			ctx := context.Background()
 			adapterID := adapterOf(t, manager)
-			two, err := db.Save(ctx, model.Record{Kind: "servers", Name: "second", Detail: `{"token":"` + testToken + `"}`, Enabled: true})
+			two, err := db.Save(ctx, model.Record{Kind: "servers", Name: "second", Detail: `{"token":"second-token"}`, Enabled: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -24,7 +24,7 @@ func TestSharedGroupChatUsesEachServersAssociation(t *testing.T) {
 			// Both sockets are authenticated before a policy change, just as a live
 			// connection may outlast a configuration edit.
 			oneConn := dialPlugin(t, manager, testToken, oneID)
-			twoConn := dialPlugin(t, manager, testToken, two.ID)
+			twoConn := dialPlugin(t, manager, "second-token", two.ID)
 			if mode != "unlinked" {
 				if err = db.SetServerSocialGroup(ctx, two.ID, model.ServerSocialGroup{AdapterID: adapterID, PeerType: "group", PeerID: "999", Linked: true, Enabled: mode != "link-disabled", CommandsEnabled: false}); err != nil {
 					t.Fatal(err)
